@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Christmas Sky View — 3D Overhead Path</title>
+  <title>Christmas Sky View — Independent 3D Space</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -204,7 +204,7 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading 3D sky... • v19</div>
+    <div class="badge" id="statusBadge">Loading 3D sky... • v20</div>
     <div class="hud-group">
       <button id="overheadNowBtn" type="button" class="overhead-btn">✈️ Overhead Now</button>
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
@@ -252,7 +252,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const BUILD_VERSION = "v19";
+    const BUILD_VERSION = "v20";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
     const TAP_HIT_RADIUS = 44;
     const EARTH_RADIUS_M = 6371000;
@@ -287,7 +287,7 @@
     // Target moment: Dec 25, 2026 12:00:00 CET (UTC+1 => 11:00:00 UTC)
     const CHRISTMAS_TARGET_UTC_MS = Date.UTC(2026, 11, 25, 11, 0, 0);
 
-    // Exact location supplied by user: 7.295582, 80.449783
+    // Observer's fixed world anchor (independent of phone movement)
     let useChristmasTarget = true;
     let observerLat = 7.295582;
     let observerLon = 80.449783;
@@ -302,12 +302,12 @@
     let leafletAirportMarkers = [];
     let mapSpanDeg = 4.5;
 
+    // Camera gaze angles only (phone/drag moves the viewing window, never the stars or planes)
     let yaw = 85;
     let pitch = 45;
     let targetYaw = 85;
     let targetPitch = 45;
 
-    // When triggered via Overhead Now, cue phase offset so aircraft passes directly overhead
     let overheadCueOffsetSec = 0;
     let overheadCueActiveUntil = 0;
 
@@ -315,8 +315,6 @@
     let usingAbsoluteSensor = false;
     let compassYaw = null;
     let compassPitch = null;
-    let fusedYaw = null;
-    let fusedPitch = null;
     let lastMotionTime = null;
 
     let dragging = false;
@@ -481,6 +479,7 @@
       };
     }
 
+    // Camera basis represents only the observer's viewing window (gaze direction)
     function getCameraBasis3D(yawDeg, pitchDeg) {
       const forward = azAltToEnuUnit(yawDeg, pitchDeg);
       let rx = forward.y;
@@ -531,6 +530,7 @@
       return mod360(gmst);
     }
 
+    // Independent celestial ENU coordinates (depends only on astronomy & observer ground position)
     function raDecToEnu3D(raHours, decDeg, latDeg, lonDeg, utcMs) {
       const gmstDeg = getGMSTDeg(utcMs);
       const lstDeg = mod360(gmstDeg + lonDeg);
@@ -583,8 +583,9 @@
       return { lat: rad2deg(lat2), lon: ((rad2deg(lon2) + 540) % 360) - 180 };
     }
 
-    // 3D ENU calculation from exact observer coordinate (observerLat, observerLon, observerAltM)
-    function geoToEnu3D(obsLat, obsLon, obsAltM, tgtLat, tgtLon, tgtAltM, isLandingApproach) {
+    // Pure 3D ENU calculation from fixed observer ground point to aircraft 3D point
+    // No artificial angle clamping or camera coupling
+    function geoToEnu3D(obsLat, obsLon, obsAltM, tgtLat, tgtLon, tgtAltM) {
       const lat0 = deg2rad(obsLat);
       const dLat = deg2rad(tgtLat - obsLat);
       const dLon = deg2rad(tgtLon - obsLon);
@@ -595,42 +596,36 @@
       const earthDropM = (groundDistM * groundDistM) / (2 * EARTH_RADIUS_M);
       const zUpM = (tgtAltM - obsAltM) - earthDropM;
 
+      const slantRangeM = Math.max(1, Math.hypot(xEastM, yNorthM, zUpM));
       const az = mod360(rad2deg(Math.atan2(xEastM, yNorthM)));
-      let alt = rad2deg(Math.atan2(zUpM, Math.max(1, groundDistM)));
-
-      if (isLandingApproach) {
-        alt = Math.max(8.0, Math.min(72, alt));
-      } else {
-        alt = Math.max(6.0, Math.min(78, alt));
-      }
-
-      const enu = azAltToEnuUnit(az, alt);
+      const alt = rad2deg(Math.atan2(zUpM, Math.max(1, groundDistM)));
 
       return {
         xEastM,
         yNorthM,
         zUpM,
-        enu,
+        enu: {
+          x: xEastM / slantRangeM,
+          y: yNorthM / slantRangeM,
+          z: zUpM / slantRangeM
+        },
         az,
         alt,
         distKm: groundDistM / 1000
       };
     }
 
-    // Altitude profile along the flight path passing directly over observerLat, observerLon
     function computePathAltitudeM(cor, alongKm) {
       const absD = Math.abs(alongKm);
       if (cor.isOverheadTrack) {
-        // Passes overhead at alongKm = 0 at ~3,400m AGL, climbing/descending smoothly along track
-        return cor.baseAltM + Math.min(4200, absD * 55);
+        return cor.baseAltM + absD * 45;
       }
       if (cor.isLandingApproach) {
-        return cor.baseAltM + Math.min(4800, absD * 58);
+        return cor.baseAltM + absD * 50;
       }
       return cor.baseAltM;
     }
 
-    // Build flight path anchored directly to the user's exact location (observerLat, observerLon)
     function rebuildCorridors(utcMs) {
       const anchorLat = observerLat;
       const anchorLon = observerLon;
@@ -641,7 +636,7 @@
           name: `Overhead Track (${anchorLat.toFixed(4)}°, ${anchorLon.toFixed(4)}°)`,
           trackCode: "OVH",
           bearingDeg: 85,
-          baseAltM: 3400,
+          baseAltM: 4200,
           isOverheadTrack: true,
           isLandingApproach: false,
           speedKts: 340,
@@ -653,7 +648,7 @@
           name: `Sky Descent Path (${anchorLat.toFixed(4)}°, ${anchorLon.toFixed(4)}°)`,
           trackCode: "APP",
           bearingDeg: 265,
-          baseAltM: 3800,
+          baseAltM: 4600,
           isOverheadTrack: false,
           isLandingApproach: true,
           speedKts: 295,
@@ -674,8 +669,7 @@
             observerAltM,
             ptGeo.lat,
             ptGeo.lon,
-            altM,
-            sp.isLandingApproach
+            altM
           );
           samplePoints.push({
             distKm: d,
@@ -705,7 +699,6 @@
 
       for (const cor of activeCorridors) {
         const progress = ((effectiveSec % cor.cycleSec) / cor.cycleSec);
-        // alongKm sweeps from -65 km through 0 km (directly overhead) to +65 km
         const alongKm = -65 + progress * 130;
 
         const ptGeo = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, alongKm);
@@ -716,8 +709,7 @@
           observerAltM,
           ptGeo.lat,
           ptGeo.lon,
-          altM,
-          cor.isLandingApproach
+          altM
         );
         cor.markerEnu = pos.enu;
         cor.markerAz = pos.az;
@@ -732,18 +724,17 @@
       const nowSec = performance.now() * 0.001;
       const primaryCor = activeCorridors[0] || { cycleSec: 120, bearingDeg: 85 };
       const currentProgress = ((nowSec + overheadCueOffsetSec) % primaryCor.cycleSec) / primaryCor.cycleSec;
-      // Target progress ~0.50 places aircraft right at alongKm ~ 0 (directly overhead)
       const desiredProgress = 0.50;
       const deltaProgress = (desiredProgress - currentProgress + 1) % 1;
       overheadCueOffsetSec += deltaProgress * primaryCor.cycleSec;
       overheadCueActiveUntil = performance.now() + 8000;
 
-      // Point sky view upward along the path overhead
+      // Aim the camera gaze upward along the track overhead without moving world coordinates
       targetYaw = primaryCor.bearingDeg;
-      targetPitch = 56;
-      if (sensorEnabled) {
-        fusedYaw = targetYaw;
-        fusedPitch = targetPitch;
+      targetPitch = 55;
+      if (!sensorEnabled) {
+        yaw = targetYaw;
+        pitch = targetPitch;
       }
 
       updateCorridorMarkers(nowSec);
@@ -907,37 +898,22 @@
       updateStarPositions();
     }
 
-    function updateSensorFusion(dtSec) {
-      if (!sensorEnabled || dragging || compassYaw === null) return;
-
-      if (fusedYaw === null) {
-        fusedYaw = compassYaw;
-        fusedPitch = compassPitch !== null ? compassPitch : targetPitch;
-      } else {
-        const blend = 1 - Math.exp(-3.2 * dtSec);
-        const diffYaw = normalizeAngle(compassYaw - fusedYaw);
-        if (Math.abs(diffYaw) > 0.25) {
-          fusedYaw = mod360(fusedYaw + diffYaw * blend);
-        }
-
+    // Update camera gaze direction from sensor or drag without altering world coordinates
+    function updateCameraGaze(dtSec) {
+      if (sensorEnabled && !dragging && compassYaw !== null) {
+        targetYaw = compassYaw;
         if (compassPitch !== null) {
-          const diffPitch = compassPitch - fusedPitch;
-          if (Math.abs(diffPitch) > 0.25) {
-            fusedPitch += diffPitch * blend;
-          }
+          targetPitch = Math.max(-15, Math.min(85, compassPitch));
         }
+        // Tight tracking so moving the phone feels like panning a window over fixed sky objects
+        const factor = 1 - Math.exp(-24 * dtSec);
+        const deltaYaw = normalizeAngle(targetYaw - yaw);
+        yaw = mod360(yaw + deltaYaw * factor);
+        pitch += (targetPitch - pitch) * factor;
+        return;
       }
 
-      if (Math.abs(normalizeAngle(fusedYaw - targetYaw)) > 0.25) {
-        targetYaw = fusedYaw;
-      }
-      if (fusedPitch !== null && Math.abs(fusedPitch - targetPitch) > 0.25) {
-        targetPitch = Math.max(-15, Math.min(85, fusedPitch));
-      }
-    }
-
-    function smoothAngles(dtSec) {
-      const factor = 1 - Math.exp(-10.5 * dtSec);
+      const factor = 1 - Math.exp(-14 * dtSec);
       const deltaYaw = normalizeAngle(targetYaw - yaw);
       if (Math.abs(deltaYaw) > 0.02) {
         yaw = mod360(yaw + deltaYaw * factor);
@@ -1152,8 +1128,7 @@
       const timeSec = now * 0.001;
       lastFrameTime = now;
 
-      updateSensorFusion(dtSec);
-      smoothAngles(dtSec);
+      updateCameraGaze(dtSec);
       updateCorridorMarkers(timeSec);
 
       if (now - lastHudUpdate > 140) {
@@ -1384,10 +1359,6 @@
       lastY = e.clientY;
       targetYaw = mod360(targetYaw - dx * 0.24);
       targetPitch = Math.max(-15, Math.min(85, targetPitch + dy * 0.24));
-      if (sensorEnabled) {
-        fusedYaw = targetYaw;
-        fusedPitch = targetPitch;
-      }
     });
 
     function showStarCard(star) {
@@ -1481,10 +1452,6 @@
 
       targetYaw = target.az;
       targetPitch = Math.max(5, Math.min(80, target.alt));
-      if (sensorEnabled) {
-        fusedYaw = targetYaw;
-        fusedPitch = targetPitch;
-      }
 
       flightAnim = {
         starId: target.id,
@@ -1520,27 +1487,6 @@
       }
     }
 
-    function handleDeviceMotion(ev) {
-      if (!sensorEnabled || dragging || fusedYaw === null || !ev.rotationRate) return;
-      const now = performance.now();
-      if (lastMotionTime === null) {
-        lastMotionTime = now;
-        return;
-      }
-      const dt = Math.min(0.05, (now - lastMotionTime) / 1000);
-      lastMotionTime = now;
-
-      const rotZ = typeof ev.rotationRate.alpha === "number" ? ev.rotationRate.alpha : 0;
-      const rotX = typeof ev.rotationRate.beta === "number" ? ev.rotationRate.beta : 0;
-
-      if (Math.abs(rotZ) > 0.6) {
-        fusedYaw = mod360(fusedYaw - rotZ * dt);
-      }
-      if (Math.abs(rotX) > 0.6) {
-        fusedPitch = Math.max(-15, Math.min(85, fusedPitch - rotX * dt));
-      }
-    }
-
     const onAbsOrientation = (ev) => handleOrientation(ev, true);
     const onRelOrientation = (ev) => handleOrientation(ev, false);
 
@@ -1548,15 +1494,12 @@
       gotSensorSample = false;
       compassYaw = null;
       compassPitch = null;
-      fusedYaw = null;
-      fusedPitch = null;
       lastMotionTime = null;
       usingAbsoluteSensor = false;
       sensorEnabled = true;
 
       window.removeEventListener("deviceorientationabsolute", onAbsOrientation, true);
       window.removeEventListener("deviceorientation", onRelOrientation, true);
-      window.removeEventListener("devicemotion", handleDeviceMotion, true);
 
       try {
         if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
@@ -1569,7 +1512,6 @@
         }
         window.addEventListener("deviceorientationabsolute", onAbsOrientation, true);
         window.addEventListener("deviceorientation", onRelOrientation, true);
-        window.addEventListener("devicemotion", handleDeviceMotion, true);
         sensorBtn.textContent = "Compass Active";
         sensorBtn.classList.add("active");
         setTimeout(() => {
