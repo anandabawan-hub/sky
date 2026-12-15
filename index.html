@@ -136,7 +136,7 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading sky... • v12</div>
+    <div class="badge" id="statusBadge">Loading sky... • v13</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
       <button id="gpsBtn" type="button">GPS</button>
@@ -163,8 +163,9 @@
   </form>
 
   <script>
-    const BUILD_VERSION = "v12";
+    const BUILD_VERSION = "v13";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
+    const TAP_HIT_RADIUS = 44;
 
     const canvas = document.getElementById("skyCanvas");
     const ctx = canvas.getContext("2d");
@@ -202,10 +203,12 @@
 
     let dragging = false;
     let movedDuringDrag = false;
+    let startX = 0, startY = 0;
     let lastX = 0, lastY = 0;
     let selectedStarId = null;
 
-    // Animated message flight toward selected star
+    // Visual feedback for tap & message flight
+    let tapPulse = null;
     let flightAnim = null;
 
     const STAR_COLORS = [
@@ -454,7 +457,7 @@
       const dAz = normalizeAngle(azDeg - yaw);
       const dAlt = altDeg - pitch;
 
-      if (Math.abs(dAz) > fovX * 0.75 || Math.abs(dAlt) > fovY * 0.75) return null;
+      if (Math.abs(dAz) > fovX * 0.85 || Math.abs(dAlt) > fovY * 0.85) return null;
 
       return {
         x: w / 2 + (dAz / (fovX / 2)) * (w / 2),
@@ -477,7 +480,7 @@
       const dAlt = 0 - pitch;
 
       ctx.save();
-      if (Math.abs(dAlt) <= fovY * 0.75) {
+      if (Math.abs(dAlt) <= fovY * 0.85) {
         const y = h / 2 - (dAlt / (fovY / 2)) * (h / 2);
         ctx.strokeStyle = "rgba(130, 185, 255, 0.22)";
         ctx.setLineDash([6, 6]);
@@ -511,6 +514,25 @@
       ctx.restore();
     }
 
+    function drawTapPulse(now) {
+      if (!tapPulse) return;
+      const elapsed = now - tapPulse.startTime;
+      const t = elapsed / 320;
+      if (t >= 1) {
+        tapPulse = null;
+        return;
+      }
+      ctx.save();
+      ctx.strokeStyle = tapPulse.hit
+        ? `rgba(124, 196, 255, ${0.75 * (1 - t)})`
+        : `rgba(170, 200, 240, ${0.35 * (1 - t)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(tapPulse.x, tapPulse.y, 6 + t * 22, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     function drawMessageFlight(now) {
       if (!flightAnim) return;
       const elapsed = now - flightAnim.startTime;
@@ -529,14 +551,12 @@
       const startX = window.innerWidth * 0.5;
       const startY = window.innerHeight - 52;
 
-      // Slight arc toward the target star
       const ease = 1 - Math.pow(1 - t, 2.4);
       const arcLift = Math.sin(t * Math.PI) * 36;
       const curX = startX + (endPos.x - startX) * ease;
       const curY = startY + (endPos.y - startY) * ease - arcLift;
 
       ctx.save();
-      // Soft glowing trail from bottom input toward star
       const grad = ctx.createLinearGradient(startX, startY, curX, curY);
       grad.addColorStop(0, "rgba(255, 226, 122, 0.05)");
       grad.addColorStop(1, "rgba(255, 233, 156, 0.85)");
@@ -552,7 +572,6 @@
       );
       ctx.stroke();
 
-      // Glowing message orb arriving at the star
       const orbGlow = ctx.createRadialGradient(curX, curY, 1, curX, curY, 16);
       orbGlow.addColorStop(0, "rgba(255, 246, 196, 1)");
       orbGlow.addColorStop(0.5, "rgba(255, 220, 105, 0.65)");
@@ -636,7 +655,7 @@
 
         if (isSelected) {
           ctx.beginPath();
-          ctx.arc(p.x, p.y, p.radius + 9, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, p.radius + 10, 0, Math.PI * 2);
           ctx.strokeStyle = "#7cc4ff";
           ctx.lineWidth = 1.6;
           ctx.stroke();
@@ -656,6 +675,7 @@
         }
       }
 
+      drawTapPulse(now);
       drawMessageFlight(now);
       requestAnimationFrame(draw);
     }
@@ -725,6 +745,8 @@
     canvas.addEventListener("pointerdown", (e) => {
       dragging = true;
       movedDuringDrag = false;
+      startX = e.clientX;
+      startY = e.clientY;
       lastX = e.clientX;
       lastY = e.clientY;
     });
@@ -733,7 +755,9 @@
       if (!dragging) return;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
-      if (Math.hypot(dx, dy) > 5) movedDuringDrag = true;
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 9) {
+        movedDuringDrag = true;
+      }
       lastX = e.clientX;
       lastY = e.clientY;
       targetYaw = mod360(targetYaw - dx * 0.24);
@@ -761,18 +785,28 @@
     window.addEventListener("pointerup", (e) => {
       if (!dragging) return;
       dragging = false;
-      if (!movedDuringDrag) {
+      if (!movedDuringDrag && e.target === canvas) {
         let bestStar = null;
-        let bestDist = 28;
+        let bestScore = TAP_HIT_RADIUS;
 
         for (const s of stars) {
           if (!s._screen) continue;
           const d = Math.hypot(s._screen.x - e.clientX, s._screen.y - e.clientY);
-          if (d <= bestDist) {
-            bestDist = d;
+          // Slight preference for brighter/already-selected stars when very close
+          const bias = s.id === selectedStarId ? -3 : (s.mag <= 1.8 ? -1.5 : 0);
+          const score = d + bias;
+          if (d <= TAP_HIT_RADIUS && score < bestScore) {
+            bestScore = score;
             bestStar = s;
           }
         }
+
+        tapPulse = {
+          x: e.clientX,
+          y: e.clientY,
+          startTime: performance.now(),
+          hit: Boolean(bestStar)
+        };
 
         if (bestStar) {
           showStarCard(bestStar);
@@ -791,7 +825,6 @@
       const wish = document.getElementById("wishInput").value.trim();
       if (!target || !sender || !wish) return;
 
-      // Bring selected star into view if needed, then animate message flying to it
       targetYaw = target.az;
       targetPitch = Math.max(-10, Math.min(80, target.alt));
       if (sensorEnabled) {
