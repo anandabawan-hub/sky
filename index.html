@@ -4,6 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Christmas Sky View — Real Coordinates</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -13,8 +18,8 @@
       overflow: hidden;
       touch-action: none;
     }
-    canvas { display: block; width: 100vw; height: 100vh; cursor: grab; }
-    canvas:active { cursor: grabbing; }
+    canvas#skyCanvas { display: block; width: 100vw; height: 100vh; cursor: grab; }
+    canvas#skyCanvas:active { cursor: grabbing; }
 
     .hud-top {
       position: fixed;
@@ -35,8 +40,8 @@
     }
     .badge, button {
       pointer-events: auto;
-      background: rgba(12, 19, 38, 0.86);
-      border: 1px solid rgba(160, 195, 255, 0.24);
+      background: rgba(12, 19, 38, 0.88);
+      border: 1px solid rgba(160, 195, 255, 0.25);
       color: #eef3ff;
       padding: 6px 10px;
       border-radius: 9px;
@@ -58,12 +63,12 @@
       display: none;
       flex-direction: column;
       gap: 6px;
-      background: rgba(10, 16, 32, 0.95);
-      border: 1px solid rgba(130, 185, 255, 0.38);
+      background: rgba(10, 16, 32, 0.96);
+      border: 1px solid rgba(130, 185, 255, 0.4);
       padding: 8px;
       border-radius: 12px;
       pointer-events: auto;
-      width: min(360px, 100%);
+      width: min(380px, 100%);
     }
     .loc-panel.visible {
       display: flex;
@@ -76,19 +81,27 @@
     }
     .loc-controls input {
       width: 96px;
-      background: rgba(255, 255, 255, 0.07);
-      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.18);
       color: #fff;
       padding: 5px 7px;
       border-radius: 7px;
       font-size: 11.5px;
     }
-    #mapCanvas {
+    #leafletMapBox {
       width: 100%;
-      height: 175px;
+      height: 200px;
       border-radius: 8px;
-      border: 1px solid rgba(130, 185, 255, 0.25);
+      overflow: hidden;
+      border: 1px solid rgba(130, 185, 255, 0.28);
       background: #071124;
+      position: relative;
+      touch-action: manipulation;
+    }
+    #fallbackMapCanvas {
+      display: none;
+      width: 100%;
+      height: 100%;
       cursor: crosshair;
       touch-action: none;
     }
@@ -186,11 +199,12 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading sky... • v15</div>
+    <div class="badge" id="statusBadge">Loading sky... • v16</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
       <button id="gpsBtn" type="button">GPS</button>
-      <button id="mapToggleBtn" type="button">🗺️ Map</button>
+      <button id="mapToggleBtn" type="button">🗺️ OSM Map</button>
+      <button id="skyFilterBtn" type="button" class="active">Above Sky</button>
       <button id="corridorBtn" type="button">🛫 Corridors</button>
       <button id="sensorBtn" type="button">Compass / Gyro On</button>
       <button id="resetWishesBtn" type="button">Reset Wishes</button>
@@ -203,10 +217,12 @@
         <button id="applyLocBtn" type="button">Set</button>
         <button id="zoomMapBtn" type="button">Zoom: Regional</button>
       </div>
-      <canvas id="mapCanvas"></canvas>
+      <div id="leafletMapBox">
+        <canvas id="fallbackMapCanvas"></canvas>
+      </div>
       <div class="loc-caption">
-        <span>Tap map or airport dot to set location</span>
-        <span id="mapCoordsReadout">6.9271°, 79.8612°</span>
+        <span>Click map or airport marker to set location</span>
+        <span id="mapCoordsReadout">7.3490°, 80.5250°</span>
       </div>
     </div>
   </div>
@@ -228,16 +244,17 @@
     </div>
   </form>
 
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const BUILD_VERSION = "v15";
+    const BUILD_VERSION = "v16";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
     const TAP_HIT_RADIUS = 44;
     const EARTH_RADIUS_M = 6371000;
 
     const canvas = document.getElementById("skyCanvas");
     const ctx = canvas.getContext("2d");
-    const mapCanvas = document.getElementById("mapCanvas");
-    const mapCtx = mapCanvas.getContext("2d");
+    const fallbackMapCanvas = document.getElementById("fallbackMapCanvas");
+    const fallbackMapCtx = fallbackMapCanvas.getContext("2d");
 
     const infoCard = document.getElementById("infoCard");
     const infoCardBody = document.getElementById("infoCardBody");
@@ -248,6 +265,7 @@
     const timeModeBtn = document.getElementById("timeModeBtn");
     const gpsBtn = document.getElementById("gpsBtn");
     const mapToggleBtn = document.getElementById("mapToggleBtn");
+    const skyFilterBtn = document.getElementById("skyFilterBtn");
     const corridorBtn = document.getElementById("corridorBtn");
     const locPanel = document.getElementById("locPanel");
     const latInput = document.getElementById("latInput");
@@ -262,17 +280,24 @@
     const CHRISTMAS_TARGET_UTC_MS = Date.UTC(2026, 11, 25, 11, 0, 0);
 
     let useChristmasTarget = true;
-    let observerLat = 6.9271;   // Default fallback: Colombo
-    let observerLon = 79.8612;
-    let locLabel = "Colombo (Fallback)";
+    let observerLat = 7.3490;
+    let observerLon = 80.5250;
+    let locLabel = "Hatharaliyadda";
 
-    // Map view span in degrees (Regional ~12 deg vs Local Airport ~3 deg)
-    let mapSpanDeg = 12;
+    // When true, hide below-horizon (alt < 0) stars & corridors so pointing up shows true sky + air corridors
+    let aboveSkyOnly = true;
 
-    let yaw = 0;
-    let pitch = 30;
-    let targetYaw = 0;
-    let targetPitch = 30;
+    // Leaflet & fallback map state
+    let leafletMap = null;
+    let leafletMarker = null;
+    let leafletCorridorLines = [];
+    let leafletAirportMarkers = [];
+    let mapSpanDeg = 4.5;
+
+    let yaw = 240; // Facing west/southwest toward CMB/corridors at start
+    let pitch = 18; // Pointing toward sky above horizon
+    let targetYaw = 240;
+    let targetPitch = 18;
 
     let sensorEnabled = false;
     let usingAbsoluteSensor = false;
@@ -292,11 +317,9 @@
     let tapPulse = null;
     let flightAnim = null;
 
-    // Flight corridors & airports layer
     let corridorsEnabled = true;
     let activeCorridors = [];
 
-    // Reference airports for map picker & nearby corridor generation
     const AIRPORTS = [
       { code: "CMB", name: "Bandaranaike Intl (Colombo)", lat: 7.1808, lon: 79.8841 },
       { code: "HRI", name: "Mattala Rajapaksa Intl", lat: 6.2845, lon: 81.1242 },
@@ -536,12 +559,11 @@
       return { airport: best, distKm: bestDist };
     }
 
-    // Build realistic corridors & next pass times around observer/nearest airport
     function rebuildCorridors(utcMs) {
       const { airport, distKm: apDistKm } = findNearestAirport(observerLat, observerLon);
-      const anchorLat = apDistKm < 220 ? airport.lat : observerLat;
-      const anchorLon = apDistKm < 220 ? airport.lon : observerLon;
-      const hubTag = apDistKm < 220 ? `${airport.code} Approach` : "Local Airway";
+      const anchorLat = apDistKm < 260 ? airport.lat : observerLat;
+      const anchorLon = apDistKm < 260 ? airport.lon : observerLon;
+      const hubTag = apDistKm < 260 ? `${airport.code} Skyway` : "Local Airway";
 
       const specs = [
         {
@@ -550,8 +572,8 @@
           airportCode: airport.code,
           airportName: airport.name,
           bearingDeg: 15,
-          altMeters: 8800,
-          speedKts: 430,
+          altMeters: 9200,
+          speedKts: 435,
           cycleSec: 420,
           phaseOffsetSec: 95
         },
@@ -561,19 +583,19 @@
           airportCode: airport.code,
           airportName: airport.name,
           bearingDeg: 105,
-          altMeters: 10400,
+          altMeters: 10600,
           speedKts: 465,
           cycleSec: 540,
           phaseOffsetSec: 210
         },
         {
           id: "COR-3",
-          name: `${hubTag} • Climb/Descent Arc`,
+          name: `${hubTag} • Approach Arc`,
           airportCode: airport.code,
           airportName: airport.name,
           bearingDeg: 255,
-          altMeters: 5200,
-          speedKts: 340,
+          altMeters: 5600,
+          speedKts: 350,
           cycleSec: 360,
           phaseOffsetSec: 45
         }
@@ -582,8 +604,7 @@
       const secOfDay = Math.floor(utcMs / 1000);
       activeCorridors = specs.map((sp) => {
         const samplePoints = [];
-        // Corridor arc spanning -130 km to +130 km along track
-        for (let d = -130; d <= 130; d += 26) {
+        for (let d = -140; d <= 140; d += 28) {
           const ptGeo = pointAlongBearing(anchorLat, anchorLon, sp.bearingDeg, d);
           const pos = geoToAzAlt(observerLat, observerLon, ptGeo.lat, ptGeo.lon, sp.altMeters);
           samplePoints.push({
@@ -609,15 +630,129 @@
     function updateCorridorMarkers(timeSec) {
       if (!corridorsEnabled || !activeCorridors.length) return;
       for (const cor of activeCorridors) {
-        // Progress along -130 km .. +130 km corridor
         const progress = ((timeSec % cor.cycleSec) / cor.cycleSec);
-        const alongKm = -130 + progress * 260;
+        const alongKm = -140 + progress * 280;
         const ptGeo = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, alongKm);
         const pos = geoToAzAlt(observerLat, observerLon, ptGeo.lat, ptGeo.lon, cor.altMeters);
         cor.markerAz = pos.az;
         cor.markerAlt = pos.alt;
         cor.markerDistKm = pos.distKm;
       }
+    }
+
+    function syncLeafletMap() {
+      if (typeof L === "undefined") {
+        fallbackMapCanvas.style.display = "block";
+        drawFallbackMap();
+        return;
+      }
+
+      fallbackMapCanvas.style.display = "none";
+
+      if (!leafletMap) {
+        leafletMap = L.map("leafletMapBox", {
+          zoomControl: true,
+          attributionControl: false
+        }).setView([observerLat, observerLon], 9);
+
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          maxZoom: 18
+        }).addTo(leafletMap);
+
+        leafletMarker = L.circleMarker([observerLat, observerLon], {
+          radius: 7,
+          color: "#ffe27a",
+          fillColor: "#ffe99c",
+          fillOpacity: 0.9,
+          weight: 2
+        }).addTo(leafletMap);
+
+        for (const ap of AIRPORTS) {
+          const apM = L.circleMarker([ap.lat, ap.lon], {
+            radius: 5,
+            color: "#7cc4ff",
+            fillColor: "#7cc4ff",
+            fillOpacity: 0.85,
+            weight: 1.5
+          })
+            .bindTooltip(`${ap.code} — ${ap.name}`, { direction: "top" })
+            .addTo(leafletMap);
+
+          apM.on("click", (ev) => {
+            L.DomEvent.stopPropagation(ev);
+            setObserverLocation(ap.lat, ap.lon, `${ap.code} (${ap.lat.toFixed(2)}°, ${ap.lon.toFixed(2)}°)`);
+          });
+          leafletAirportMarkers.push(apM);
+        }
+
+        leafletMap.on("click", (ev) => {
+          setObserverLocation(
+            ev.latlng.lat,
+            ev.latlng.lng,
+            `OSM (${ev.latlng.lat.toFixed(2)}°, ${ev.latlng.lng.toFixed(2)}°)`
+          );
+        });
+      } else {
+        const zoomLevel = mapSpanDeg > 6 ? 7 : 10;
+        leafletMap.setView([observerLat, observerLon], zoomLevel, { animate: false });
+      }
+
+      if (leafletMarker) {
+        leafletMarker.setLatLng([observerLat, observerLon]);
+      }
+
+      for (const line of leafletCorridorLines) {
+        leafletMap.removeLayer(line);
+      }
+      leafletCorridorLines = [];
+
+      if (corridorsEnabled) {
+        for (const cor of activeCorridors) {
+          const pA = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, -140);
+          const pB = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, 140);
+          const poly = L.polyline([[pA.lat, pA.lon], [pB.lat, pB.lon]], {
+            color: "#6ef2b0",
+            weight: 2,
+            dashArray: "6,6",
+            opacity: 0.8
+          }).addTo(leafletMap);
+          leafletCorridorLines.push(poly);
+        }
+      }
+
+      setTimeout(() => {
+        if (leafletMap) leafletMap.invalidateSize();
+      }, 60);
+    }
+
+    function drawFallbackMap() {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = fallbackMapCanvas.getBoundingClientRect();
+      const w = Math.max(240, rect.width || 340);
+      const h = Math.max(150, rect.height || 200);
+      fallbackMapCanvas.width = Math.round(w * dpr);
+      fallbackMapCanvas.height = Math.round(h * dpr);
+      fallbackMapCtx.save();
+      fallbackMapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      fallbackMapCtx.fillStyle = "#071124";
+      fallbackMapCtx.fillRect(0, 0, w, h);
+
+      const latMin = observerLat - mapSpanDeg * 0.5;
+      const latMax = observerLat + mapSpanDeg * 0.5;
+      const lonMin = observerLon - mapSpanDeg * 0.65;
+      const lonMax = observerLon + mapSpanDeg * 0.65;
+
+      const geoToMap = (lat, lon) => ({
+        x: ((lon - lonMin) / (lonMax - lonMin)) * w,
+        y: h - ((lat - latMin) / (latMax - latMin)) * h
+      });
+
+      const obsPt = geoToMap(observerLat, observerLon);
+      fallbackMapCtx.strokeStyle = "#ffe27a";
+      fallbackMapCtx.beginPath();
+      fallbackMapCtx.arc(obsPt.x, obsPt.y, 7, 0, Math.PI * 2);
+      fallbackMapCtx.stroke();
+      fallbackMapCtx.restore();
     }
 
     function getActiveUtcMs() {
@@ -633,7 +768,8 @@
         ? Math.min(...activeCorridors.map((c) => c.nextPassMin))
         : null;
       const corrPart = corridorsEnabled && nextPass !== null ? ` • 🛫 Pass ~${nextPass}m` : "";
-      statusBadge.textContent = `${modeLabel} • ${locLabel} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°${corrPart} • ${BUILD_VERSION}`;
+      const skyPart = aboveSkyOnly ? "Above" : "AllSky";
+      statusBadge.textContent = `${modeLabel} • ${locLabel} • ${skyPart} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°${corrPart} • ${BUILD_VERSION}`;
     }
 
     function updateStarPositions() {
@@ -646,95 +782,9 @@
       rebuildCorridors(utcMs);
       updateCorridorMarkers(performance.now() * 0.001);
       updateStatusBadge();
-    }
-
-    function drawMiniMap() {
-      const dpr = window.devicePixelRatio || 1;
-      const rect = mapCanvas.getBoundingClientRect();
-      const w = Math.max(240, rect.width || 320);
-      const h = Math.max(140, rect.height || 175);
-
-      if (mapCanvas.width !== Math.round(w * dpr) || mapCanvas.height !== Math.round(h * dpr)) {
-        mapCanvas.width = Math.round(w * dpr);
-        mapCanvas.height = Math.round(h * dpr);
+      if (locPanel.classList.contains("visible")) {
+        syncLeafletMap();
       }
-      mapCtx.save();
-      mapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      mapCtx.fillStyle = "#071124";
-      mapCtx.fillRect(0, 0, w, h);
-
-      const latMin = observerLat - mapSpanDeg * 0.5;
-      const latMax = observerLat + mapSpanDeg * 0.5;
-      const lonMin = observerLon - mapSpanDeg * 0.65;
-      const lonMax = observerLon + mapSpanDeg * 0.65;
-
-      const geoToMap = (lat, lon) => ({
-        x: ((lon - lonMin) / (lonMax - lonMin)) * w,
-        y: h - ((lat - latMin) / (latMax - latMin)) * h
-      });
-
-      // Subtle coordinate grid
-      mapCtx.strokeStyle = "rgba(130, 185, 255, 0.12)";
-      mapCtx.lineWidth = 1;
-      for (let i = 1; i < 4; i++) {
-        const gx = (w / 4) * i;
-        const gy = (h / 4) * i;
-        mapCtx.beginPath();
-        mapCtx.moveTo(gx, 0);
-        mapCtx.lineTo(gx, h);
-        mapCtx.stroke();
-        mapCtx.beginPath();
-        mapCtx.moveTo(0, gy);
-        mapCtx.lineTo(w, gy);
-        mapCtx.stroke();
-      }
-
-      // Draw active flight corridors on mini-map
-      if (corridorsEnabled) {
-        mapCtx.strokeStyle = "rgba(110, 242, 176, 0.45)";
-        mapCtx.setLineDash([4, 4]);
-        for (const cor of activeCorridors) {
-          const pA = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, -130);
-          const pB = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, 130);
-          const mA = geoToMap(pA.lat, pA.lon);
-          const mB = geoToMap(pB.lat, pB.lon);
-          mapCtx.beginPath();
-          mapCtx.moveTo(mA.x, mA.y);
-          mapCtx.lineTo(mB.x, mB.y);
-          mapCtx.stroke();
-        }
-        mapCtx.setLineDash([]);
-      }
-
-      // Draw reference airport dots
-      mapCtx.font = "10px system-ui";
-      for (const ap of AIRPORTS) {
-        const pt = geoToMap(ap.lat, ap.lon);
-        if (pt.x < -20 || pt.x > w + 20 || pt.y < -20 || pt.y > h + 20) continue;
-        mapCtx.fillStyle = "#7cc4ff";
-        mapCtx.beginPath();
-        mapCtx.arc(pt.x, pt.y, 3.8, 0, Math.PI * 2);
-        mapCtx.fill();
-        mapCtx.fillStyle = "rgba(205, 228, 255, 0.85)";
-        mapCtx.fillText(ap.code, pt.x + 6, pt.y + 3);
-      }
-
-      // Draw current observer marker
-      const obsPt = geoToMap(observerLat, observerLon);
-      mapCtx.strokeStyle = "#ffe27a";
-      mapCtx.lineWidth = 1.5;
-      mapCtx.beginPath();
-      mapCtx.arc(obsPt.x, obsPt.y, 7, 0, Math.PI * 2);
-      mapCtx.stroke();
-
-      mapCtx.fillStyle = "#ffe99c";
-      mapCtx.beginPath();
-      mapCtx.arc(obsPt.x, obsPt.y, 3, 0, Math.PI * 2);
-      mapCtx.fill();
-
-      mapCtx.restore();
-      mapCoordsReadout.textContent = `${observerLat.toFixed(4)}°, ${observerLon.toFixed(4)}°`;
     }
 
     function setObserverLocation(lat, lon, label) {
@@ -743,8 +793,8 @@
       locLabel = label;
       latInput.value = lat.toFixed(4);
       lonInput.value = lon.toFixed(4);
+      mapCoordsReadout.textContent = `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`;
       updateStarPositions();
-      drawMiniMap();
     }
 
     function updateSensorFusion(dtSec) {
@@ -792,8 +842,8 @@
       canvas.width = window.innerWidth * devicePixelRatio;
       canvas.height = window.innerHeight * devicePixelRatio;
       ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
-      if (locPanel.classList.contains("visible")) {
-        drawMiniMap();
+      if (locPanel.classList.contains("visible") && leafletMap) {
+        leafletMap.invalidateSize();
       }
     }
     window.addEventListener("resize", resize);
@@ -817,6 +867,7 @@
     }
 
     function projectStar(star) {
+      if (aboveSkyOnly && star.alt < 0) return null;
       const pt = projectAzAlt(star.az, star.alt);
       if (!pt) return null;
       const magBoost = Math.max(0, 2.2 - star.mag);
@@ -833,7 +884,7 @@
       ctx.save();
       if (Math.abs(dAlt) <= fovY * 0.85) {
         const y = h / 2 - (dAlt / (fovY / 2)) * (h / 2);
-        ctx.strokeStyle = "rgba(130, 185, 255, 0.22)";
+        ctx.strokeStyle = "rgba(130, 185, 255, 0.25)";
         ctx.setLineDash([6, 6]);
         ctx.beginPath();
         ctx.moveTo(0, y);
@@ -856,10 +907,10 @@
       ctx.font = "11px system-ui";
       ctx.textAlign = "center";
       for (const c of cardinals) {
-        const pt = projectAzAlt(c.az, 1.5);
+        const pt = projectAzAlt(c.az, 2.0);
         if (!pt) continue;
         const isMain = c.label.length === 1;
-        ctx.fillStyle = isMain ? "rgba(185, 218, 255, 0.75)" : "rgba(155, 190, 235, 0.45)";
+        ctx.fillStyle = isMain ? "rgba(185, 218, 255, 0.78)" : "rgba(155, 190, 235, 0.48)";
         ctx.fillText(c.label, pt.x, pt.y - 6);
       }
       ctx.restore();
@@ -871,13 +922,18 @@
       ctx.save();
       for (const cor of activeCorridors) {
         const isSel = cor.id === selectedCorridorId;
-        ctx.strokeStyle = isSel ? "rgba(156, 255, 206, 0.78)" : "rgba(110, 242, 176, 0.34)";
-        ctx.lineWidth = isSel ? 2.2 : 1.3;
+        ctx.strokeStyle = isSel ? "rgba(156, 255, 206, 0.85)" : "rgba(110, 242, 176, 0.38)";
+        ctx.lineWidth = isSel ? 2.2 : 1.4;
         ctx.setLineDash([7, 6]);
 
         let penDown = false;
         ctx.beginPath();
         for (const sp of cor.samplePoints) {
+          // Only draw corridor segments above horizon in sky view
+          if (sp.alt < 0) {
+            penDown = false;
+            continue;
+          }
           const pt = projectAzAlt(sp.az, sp.alt);
           if (pt) {
             if (!penDown) {
@@ -893,20 +949,23 @@
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Corridor vehicle / pass indicator
-        const mPt = projectAzAlt(cor.markerAz, cor.markerAlt);
-        if (mPt) {
-          cor._screen = { x: mPt.x, y: mPt.y, radius: 9 };
+        if (cor.markerAlt >= 0) {
+          const mPt = projectAzAlt(cor.markerAz, cor.markerAlt);
+          if (mPt) {
+            cor._screen = { x: mPt.x, y: mPt.y, radius: 9 };
 
-          ctx.fillStyle = isSel ? "#b8ffd9" : "#6ef2b0";
-          ctx.beginPath();
-          ctx.arc(mPt.x, mPt.y, isSel ? 5 : 3.8, 0, Math.PI * 2);
-          ctx.fill();
+            ctx.fillStyle = isSel ? "#b8ffd9" : "#6ef2b0";
+            ctx.beginPath();
+            ctx.arc(mPt.x, mPt.y, isSel ? 5 : 3.8, 0, Math.PI * 2);
+            ctx.fill();
 
-          ctx.fillStyle = "rgba(156, 255, 206, 0.9)";
-          ctx.font = "11px system-ui";
-          ctx.textAlign = "left";
-          ctx.fillText(`🛫 +${cor.nextPassMin}m (${cor.airportCode})`, mPt.x + 8, mPt.y + 4);
+            ctx.fillStyle = "rgba(156, 255, 206, 0.92)";
+            ctx.font = "11px system-ui";
+            ctx.textAlign = "left";
+            ctx.fillText(`🛫 +${cor.nextPassMin}m (${cor.airportCode})`, mPt.x + 8, mPt.y + 4);
+          } else {
+            cor._screen = null;
+          }
         } else {
           cor._screen = null;
         }
@@ -1102,49 +1161,46 @@
 
     closeInfoBtn.addEventListener("click", clearSelection);
 
+    skyFilterBtn.addEventListener("click", () => {
+      aboveSkyOnly = !aboveSkyOnly;
+      skyFilterBtn.classList.toggle("active", aboveSkyOnly);
+      skyFilterBtn.textContent = aboveSkyOnly ? "Above Sky" : "All Sky";
+      updateStatusBadge();
+    });
+
     mapToggleBtn.addEventListener("click", () => {
       locPanel.classList.toggle("visible");
       mapToggleBtn.classList.toggle("active", locPanel.classList.contains("visible"));
       if (locPanel.classList.contains("visible")) {
-        drawMiniMap();
+        syncLeafletMap();
       }
     });
 
     zoomMapBtn.addEventListener("click", () => {
-      mapSpanDeg = mapSpanDeg > 6 ? 3.2 : 12;
-      zoomMapBtn.textContent = mapSpanDeg > 6 ? "Zoom: Regional" : "Zoom: Airport";
-      drawMiniMap();
+      mapSpanDeg = mapSpanDeg > 6 ? 2.5 : 8.5;
+      zoomMapBtn.textContent = mapSpanDeg > 6 ? "Zoom: Regional" : "Zoom: Local";
+      syncLeafletMap();
     });
 
     applyLocBtn.addEventListener("click", () => {
       const lat = parseFloat(latInput.value);
       const lon = parseFloat(lonInput.value);
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return;
-      setObserverLocation(lat, lon, `Map/Custom (${lat.toFixed(2)}°, ${lon.toFixed(2)}°)`);
+      setObserverLocation(lat, lon, `OSM/Custom (${lat.toFixed(2)}°, ${lon.toFixed(2)}°)`);
     });
 
-    mapCanvas.addEventListener("pointerdown", (e) => {
+    fallbackMapCanvas.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
-      const rect = mapCanvas.getBoundingClientRect();
+      const rect = fallbackMapCanvas.getBoundingClientRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
-      const w = rect.width || 320;
-      const h = rect.height || 175;
+      const w = rect.width || 340;
+      const h = rect.height || 200;
 
       const latMin = observerLat - mapSpanDeg * 0.5;
       const latMax = observerLat + mapSpanDeg * 0.5;
       const lonMin = observerLon - mapSpanDeg * 0.65;
       const lonMax = observerLon + mapSpanDeg * 0.65;
-
-      // Check if an airport marker was tapped
-      for (const ap of AIRPORTS) {
-        const ax = ((ap.lon - lonMin) / (lonMax - lonMin)) * w;
-        const ay = h - ((ap.lat - latMin) / (latMax - latMin)) * h;
-        if (Math.hypot(px - ax, py - ay) <= 12) {
-          setObserverLocation(ap.lat, ap.lon, `${ap.code} (${ap.lat.toFixed(2)}°, ${ap.lon.toFixed(2)}°)`);
-          return;
-        }
-      }
 
       const clickedLon = lonMin + (px / w) * (lonMax - lonMin);
       const clickedLat = latMax - (py / h) * (latMax - latMin);
@@ -1159,7 +1215,7 @@
         if (!selectedStarId) infoCard.style.display = "none";
       }
       updateStatusBadge();
-      if (locPanel.classList.contains("visible")) drawMiniMap();
+      if (locPanel.classList.contains("visible")) syncLeafletMap();
     });
 
     resetWishesBtn.addEventListener("click", () => {
@@ -1183,7 +1239,7 @@
 
     gpsBtn.addEventListener("click", () => {
       if (!navigator.geolocation) {
-        locLabel = "No GPS (Colombo)";
+        locLabel = "No GPS (Fallback)";
         updateStarPositions();
         return;
       }
@@ -1199,7 +1255,7 @@
           gpsBtn.classList.add("active");
         },
         () => {
-          locLabel = "Colombo (Fallback)";
+          locLabel = "Fallback";
           gpsBtn.textContent = "GPS";
           updateStarPositions();
         },
@@ -1324,7 +1380,7 @@
       if (!target || !sender || !wish) return;
 
       targetYaw = target.az;
-      targetPitch = Math.max(-10, Math.min(80, target.alt));
+      targetPitch = Math.max(5, Math.min(80, target.alt));
       if (sensorEnabled) {
         fusedYaw = targetYaw;
         fusedPitch = targetPitch;
