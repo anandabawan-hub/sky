@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Christmas Sky View — v21</title>
+  <title>Christmas Sky View — v22</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -204,10 +204,10 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading 3D sky... • v21</div>
+    <div class="badge" id="statusBadge">Loading 3D sky... • v22</div>
     <div class="hud-group">
       <button id="overheadNowBtn" type="button" class="overhead-btn">✈️ Overhead Now</button>
-      <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
+      <button id="timeModeBtn" type="button">Now (Live)</button>
       <button id="gpsBtn" type="button">GPS</button>
       <button id="mapToggleBtn" type="button">🗺️ OSM Map</button>
       <button id="skyFilterBtn" type="button" class="active">Above Sky</button>
@@ -252,7 +252,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const BUILD_VERSION = "v21";
+    const BUILD_VERSION = "v22";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
     const TAP_HIT_RADIUS = 44;
     const EARTH_RADIUS_M = 6371000;
@@ -287,15 +287,13 @@
     // Target moment: Dec 25, 2026 12:00:00 CET (UTC+1 => 11:00:00 UTC)
     const CHRISTMAS_TARGET_UTC_MS = Date.UTC(2026, 11, 25, 11, 0, 0);
 
-    // Fixed world anchor
-    let useChristmasTarget = true;
+    // Default to Live Sky (false) at exact user location (7.295582, 80.449783)
+    let useChristmasTarget = false;
     let observerLat = 7.295582;
     let observerLon = 80.449783;
     let observerAltM = 420;
     let locLabel = "7.2956°, 80.4498°";
 
-    // When false ("All Sky"), stars on the opposite side of the Earth can also be viewed;
-    // aircraft always remain strictly above horizon (alt > 0°)
     let aboveSkyOnly = true;
 
     let leafletMap = null;
@@ -304,7 +302,6 @@
     let leafletAirportMarkers = [];
     let mapSpanDeg = 4.5;
 
-    // Camera viewing window angles only
     let yaw = 85;
     let pitch = 45;
     let targetYaw = 85;
@@ -480,10 +477,6 @@
       };
     }
 
-    // Twist-free camera basis:
-    // 1. Start with horizontal look vector at az = yawDeg (alt = 0)
-    // 2. Compute horizontal right vector (az + 90°)
-    // 3. Rotate look vector upward by pitchDeg around right axis using Rodrigues formula
     function getCameraBasis3D(yawDeg, pitchDeg) {
       const az = deg2rad(yawDeg);
       const p = deg2rad(pitchDeg);
@@ -493,8 +486,6 @@
 
       const cosP = Math.cos(p);
       const sinP = Math.sin(p);
-      // Since hFwd is perpendicular to right (hFwd · right = 0):
-      // v_rot = hFwd * cosP + (right × hFwd) * sinP
       const rxH = right.y * hFwd.z - right.z * hFwd.y;
       const ryH = right.z * hFwd.x - right.x * hFwd.z;
       const rzH = right.x * hFwd.y - right.y * hFwd.x;
@@ -505,7 +496,6 @@
         z: hFwd.z * cosP + rzH * sinP
       };
 
-      // True camera up = right × forward (no twist when pitching up/down)
       const up = {
         x: right.y * forward.z - right.z * forward.y,
         y: right.z * forward.x - right.x * forward.z,
@@ -541,7 +531,6 @@
       return mod360(gmst);
     }
 
-    // Sphere 1: Celestial Sphere (independent of aircraft layer)
     function raDecToCelestialEnu(raHours, decDeg, latDeg, lonDeg, utcMs) {
       const gmstDeg = getGMSTDeg(utcMs);
       const lstDeg = mod360(gmstDeg + lonDeg);
@@ -594,7 +583,6 @@
       return { lat: rad2deg(lat2), lon: ((rad2deg(lon2) + 540) % 360) - 180 };
     }
 
-    // Sphere 2 / Flight Layer: 3D ENU calculation for aircraft above horizon (alt > 0°)
     function geoToFlightEnu(obsLat, obsLon, obsAltM, tgtLat, tgtLon, tgtAltM) {
       const lat0 = deg2rad(obsLat);
       const dLat = deg2rad(tgtLat - obsLat);
@@ -1004,7 +992,6 @@
       ctx.restore();
     }
 
-    // Flight Layer renderer: strictly renders only points above the horizon (alt > 0°)
     function drawFlightLayer3D(camBasis) {
       if (!corridorsEnabled || !activeCorridors.length) return;
 
@@ -1163,7 +1150,6 @@
 
       drawHorizonAndCardinals3D(camBasis);
 
-      // Layer 1: Celestial Sphere (stars)
       for (const star of stars) {
         const p = projectStar3D(star, camBasis);
         if (!p) {
@@ -1225,7 +1211,6 @@
         }
       }
 
-      // Layer 2: Flight Layer (above-horizon aircraft & track only)
       drawFlightLayer3D(camBasis);
 
       drawTapPulse(now);
@@ -1500,7 +1485,6 @@
         gotSensorSample = true;
         compassYaw = mod360(360 - ev.alpha);
         if (typeof ev.beta === "number") {
-          // Flat (~0°) -> -15°, upright (~90°) -> 0°, tilted up (>90°) -> rises smoothly
           compassPitch = Math.max(-15, Math.min(85, ev.beta - 90));
         }
       }
