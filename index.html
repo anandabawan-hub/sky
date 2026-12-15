@@ -18,31 +18,29 @@
 
     .hud-top {
       position: fixed;
-      top: 12px;
-      left: 12px;
-      right: 12px;
+      top: 10px;
+      left: 10px;
+      right: 10px;
       display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
+      flex-direction: column;
+      gap: 6px;
       pointer-events: none;
       z-index: 10;
     }
     .hud-group {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: 6px;
       pointer-events: auto;
     }
     .badge, button {
       pointer-events: auto;
-      background: rgba(12, 19, 38, 0.88);
-      border: 1px solid rgba(160, 195, 255, 0.25);
+      background: rgba(12, 19, 38, 0.86);
+      border: 1px solid rgba(160, 195, 255, 0.24);
       color: #eef3ff;
-      padding: 8px 12px;
-      border-radius: 10px;
-      font-size: 12.5px;
+      padding: 6px 10px;
+      border-radius: 9px;
+      font-size: 12px;
       backdrop-filter: blur(6px);
     }
     button { cursor: pointer; }
@@ -54,46 +52,46 @@
 
     .wish-bar {
       position: fixed;
-      bottom: 12px;
-      left: 12px;
-      right: 12px;
+      bottom: 10px;
+      left: 10px;
+      right: 10px;
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: 7px;
       background: rgba(10, 16, 32, 0.92);
       border: 1px solid rgba(160, 195, 255, 0.22);
-      padding: 10px;
-      border-radius: 14px;
+      padding: 9px;
+      border-radius: 13px;
       backdrop-filter: blur(8px);
       z-index: 10;
     }
     .wish-bar input {
-      flex: 1 1 145px;
+      flex: 1 1 135px;
       background: rgba(255, 255, 255, 0.06);
       border: 1px solid rgba(255, 255, 255, 0.15);
       color: #fff;
-      padding: 8px 10px;
+      padding: 7px 10px;
       border-radius: 8px;
-      font-size: 13px;
+      font-size: 12.5px;
     }
     .info-card {
       position: fixed;
-      top: 118px;
-      right: 12px;
-      max-width: 305px;
+      top: 104px;
+      right: 10px;
+      max-width: 300px;
       background: rgba(10, 16, 32, 0.95);
       border: 1px solid rgba(130, 185, 255, 0.4);
-      padding: 12px 34px 12px 12px;
+      padding: 11px 32px 11px 12px;
       border-radius: 12px;
-      font-size: 13px;
+      font-size: 12.5px;
       line-height: 1.5;
       display: none;
       z-index: 15;
     }
     .close-btn {
       position: absolute;
-      top: 8px;
-      right: 8px;
+      top: 7px;
+      right: 7px;
       background: transparent;
       border: none;
       color: #b7ccf2;
@@ -112,7 +110,7 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading sky... • v9</div>
+    <div class="badge" id="statusBadge">Loading sky... • v10</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
       <button id="gpsBtn" type="button">GPS</button>
@@ -132,7 +130,7 @@
   </form>
 
   <script>
-    const BUILD_VERSION = "v9";
+    const BUILD_VERSION = "v10";
 
     const canvas = document.getElementById("skyCanvas");
     const ctx = canvas.getContext("2d");
@@ -172,50 +170,71 @@
     let lastX = 0, lastY = 0;
     let selectedStarId = null;
 
-    // Color temperature palettes by star spectral/temperature feel
+    // Color temperature palettes: 0=Cool blue-white, 1=Crisp white, 2=Warm white, 3=Soft warm amber
     const STAR_COLORS = [
-      { r: 185, g: 215, b: 255 }, // Cool blue-white
-      { r: 225, g: 236, b: 255 }, // Crisp white
-      { r: 255, g: 244, b: 214 }, // Warm white
-      { r: 255, g: 214, b: 165 }  // Soft warm amber
+      { r: 185, g: 215, b: 255 },
+      { r: 225, g: 236, b: 255 },
+      { r: 255, g: 244, b: 214 },
+      { r: 255, g: 214, b: 165 }
     ];
 
     const stars = [
-      { id: "HIP 32349 / GAIA DR3 2947035800789899648", name: "Sirius", raHours: 6.7525, decDeg: -16.7161, mag: 1.0, colorIdx: 0, isWish: false },
-      { id: "HIP 30438 / GAIA DR3 5481203120624794368", name: "Canopus", raHours: 6.3992, decDeg: -52.6957, mag: 1.1, colorIdx: 2, isWish: false },
-      { id: "HIP 91262 / GAIA DR3 2090486738780376448", name: "Vega", raHours: 18.6156, decDeg: 38.7837, mag: 1.2, colorIdx: 0, isWish: true, sender: "Rome", wish: "Peace and calm across every horizon." },
-      { id: "HIP 24608 / GAIA DR3 462303686537373440", name: "Capella", raHours: 5.2781, decDeg: 45.9980, mag: 1.3, colorIdx: 2, isWish: false },
-      { id: "HIP 24436 / GAIA DR3 3216552509318022912", name: "Rigel", raHours: 5.2423, decDeg: -8.2016, mag: 1.2, colorIdx: 0, isWish: true, sender: "Colombo", wish: "Light and hope for Christmas." },
-      { id: "HIP 27989 / GAIA DR3 3404935484118175744", name: "Betelgeuse", raHours: 5.9195, decDeg: 7.4071, mag: 1.4, colorIdx: 3, isWish: false },
-      { id: "HIP 37279 / GAIA DR3 3136842097776819072", name: "Procyon", raHours: 7.6550, decDeg: 5.2250, mag: 1.4, colorIdx: 2, isWish: false },
-      { id: "HIP 97649 / GAIA DR3 4190877523850036608", name: "Altair", raHours: 19.8464, decDeg: 8.8683, mag: 1.5, colorIdx: 1, isWish: false },
-      { id: "HIP 21421 / GAIA DR3 3309014402624363904", name: "Aldebaran", raHours: 4.5987, decDeg: 16.5093, mag: 1.6, colorIdx: 3, isWish: false },
-      { id: "HIP 11767 / GAIA DR3 534269473995130368", name: "Polaris", raHours: 2.5302, decDeg: 89.2641, mag: 1.8, colorIdx: 2, isWish: false }
+      { id: "HIP 32349", name: "Sirius", raHours: 6.7525, decDeg: -16.7161, mag: 1.0, colorIdx: 0, isWish: false },
+      { id: "HIP 30438", name: "Canopus", raHours: 6.3992, decDeg: -52.6957, mag: 1.1, colorIdx: 2, isWish: false },
+      { id: "HIP 91262", name: "Vega", raHours: 18.6156, decDeg: 38.7837, mag: 1.2, colorIdx: 0, isWish: true, sender: "Rome", wish: "Peace and calm across every horizon." },
+      { id: "HIP 24608", name: "Capella", raHours: 5.2781, decDeg: 45.9980, mag: 1.3, colorIdx: 2, isWish: false },
+      { id: "HIP 24436", name: "Rigel", raHours: 5.2423, decDeg: -8.2016, mag: 1.2, colorIdx: 0, isWish: true, sender: "Colombo", wish: "Light and hope for Christmas." },
+      { id: "HIP 27989", name: "Betelgeuse", raHours: 5.9195, decDeg: 7.4071, mag: 1.4, colorIdx: 3, isWish: false },
+      { id: "HIP 37279", name: "Procyon", raHours: 7.6550, decDeg: 5.2250, mag: 1.4, colorIdx: 2, isWish: false },
+      { id: "HIP 97649", name: "Altair", raHours: 19.8464, decDeg: 8.8683, mag: 1.5, colorIdx: 1, isWish: false },
+      { id: "HIP 21421", name: "Aldebaran", raHours: 4.5987, decDeg: 16.5093, mag: 1.6, colorIdx: 3, isWish: false },
+      { id: "HIP 11767", name: "Polaris", raHours: 2.5302, decDeg: 89.2641, mag: 1.8, colorIdx: 2, isWish: false },
+      { id: "HIP 7588", name: "Achernar", raHours: 1.6286, decDeg: -57.2368, mag: 1.1, colorIdx: 0, isWish: false },
+      { id: "HIP 68702", name: "Hadar", raHours: 14.0637, decDeg: -60.3730, mag: 1.2, colorIdx: 0, isWish: false },
+      { id: "HIP 60718", name: "Acrux", raHours: 12.4433, decDeg: -63.0991, mag: 1.3, colorIdx: 0, isWish: false },
+      { id: "HIP 62434", name: "Mimosa", raHours: 12.7954, decDeg: -59.6888, mag: 1.5, colorIdx: 0, isWish: false },
+      { id: "HIP 61084", name: "Gacrux", raHours: 12.5194, decDeg: -57.1133, mag: 1.6, colorIdx: 3, isWish: false },
+      { id: "HIP 25336", name: "Bellatrix", raHours: 5.4188, decDeg: 6.3497, mag: 1.6, colorIdx: 0, isWish: false },
+      { id: "HIP 26311", name: "Alnilam", raHours: 5.6036, decDeg: -1.2019, mag: 1.7, colorIdx: 0, isWish: false },
+      { id: "HIP 26727", name: "Alnitak", raHours: 5.6793, decDeg: -1.9426, mag: 1.7, colorIdx: 0, isWish: false },
+      { id: "HIP 25930", name: "Mintaka", raHours: 5.5334, decDeg: -0.2991, mag: 2.2, colorIdx: 0, isWish: false },
+      { id: "HIP 36850", name: "Castor", raHours: 7.5767, decDeg: 31.8883, mag: 1.6, colorIdx: 0, isWish: false },
+      { id: "HIP 37826", name: "Pollux", raHours: 7.7553, decDeg: 28.0262, mag: 1.2, colorIdx: 3, isWish: false },
+      { id: "HIP 49669", name: "Regulus", raHours: 10.1395, decDeg: 11.9672, mag: 1.4, colorIdx: 0, isWish: false },
+      { id: "HIP 65474", name: "Spica", raHours: 13.4199, decDeg: -11.1613, mag: 1.2, colorIdx: 0, isWish: false },
+      { id: "HIP 69673", name: "Arcturus", raHours: 14.2610, decDeg: 19.1824, mag: 1.0, colorIdx: 3, isWish: false },
+      { id: "HIP 80763", name: "Antares", raHours: 16.4901, decDeg: -26.4320, mag: 1.2, colorIdx: 3, isWish: false },
+      { id: "HIP 102098", name: "Deneb", raHours: 20.6905, decDeg: 45.2803, mag: 1.3, colorIdx: 0, isWish: false },
+      { id: "HIP 113368", name: "Fomalhaut", raHours: 22.9608, decDeg: -29.6222, mag: 1.2, colorIdx: 1, isWish: false },
+      { id: "HIP 85927", name: "Shaula", raHours: 17.5600, decDeg: -37.1038, mag: 1.6, colorIdx: 0, isWish: false },
+      { id: "HIP 90185", name: "Kaus Australis", raHours: 18.4028, decDeg: -34.3846, mag: 1.8, colorIdx: 0, isWish: false },
+      { id: "HIP 100751", name: "Peacock", raHours: 20.4274, decDeg: -56.7351, mag: 1.9, colorIdx: 0, isWish: false },
+      { id: "HIP 45238", name: "Miaplacidus", raHours: 9.2200, decDeg: -69.7172, mag: 1.7, colorIdx: 1, isWish: false },
+      { id: "HIP 44816", name: "Suhail", raHours: 9.1331, decDeg: -43.4326, mag: 2.2, colorIdx: 3, isWish: false },
+      { id: "HIP 39429", name: "Naos", raHours: 8.0599, decDeg: -40.0032, mag: 2.2, colorIdx: 0, isWish: false },
+      { id: "HIP 33579", name: "Adhara", raHours: 6.9771, decDeg: -28.9721, mag: 1.5, colorIdx: 0, isWish: false },
+      { id: "HIP 34444", name: "Wezen", raHours: 7.1399, decDeg: -26.3932, mag: 1.8, colorIdx: 2, isWish: false },
+      { id: "HIP 15863", name: "Mirfak", raHours: 3.4054, decDeg: 49.8612, mag: 1.8, colorIdx: 2, isWish: false },
+      { id: "HIP 14576", name: "Algol", raHours: 3.1361, decDeg: 40.9556, mag: 2.1, colorIdx: 0, isWish: false },
+      { id: "HIP 9884", name: "Hamal", raHours: 2.1196, decDeg: 23.4624, mag: 2.0, colorIdx: 3, isWish: false },
+      { id: "HIP 107556", name: "Enif", raHours: 21.7364, decDeg: 9.8750, mag: 2.4, colorIdx: 3, isWish: false },
+      { id: "HIP 113963", name: "Markab", raHours: 23.0793, decDeg: 15.2053, mag: 2.5, colorIdx: 1, isWish: false },
+      { id: "HIP 116771", name: "Scheat", raHours: 23.0629, decDeg: 28.0828, mag: 2.4, colorIdx: 3, isWish: false },
+      { id: "HIP 677", name: "Alpheratz", raHours: 0.1398, decDeg: 29.0904, mag: 2.1, colorIdx: 0, isWish: false },
+      { id: "HIP 746", name: "Caph", raHours: 0.1526, decDeg: 59.1498, mag: 2.3, colorIdx: 2, isWish: false },
+      { id: "HIP 3179", name: "Shedir", raHours: 0.6751, decDeg: 56.5373, mag: 2.2, colorIdx: 3, isWish: false },
+      { id: "HIP 54061", name: "Dubhe", raHours: 11.0621, decDeg: 61.7510, mag: 1.8, colorIdx: 3, isWish: false },
+      { id: "HIP 53910", name: "Merak", raHours: 11.0307, decDeg: 56.3824, mag: 2.3, colorIdx: 1, isWish: false },
+      { id: "HIP 58001", name: "Phecda", raHours: 11.8972, decDeg: 53.6948, mag: 2.4, colorIdx: 1, isWish: false },
+      { id: "HIP 59774", name: "Megrez", raHours: 12.2570, decDeg: 57.0326, mag: 3.3, colorIdx: 1, isWish: false },
+      { id: "HIP 62956", name: "Alioth", raHours: 12.9004, decDeg: 55.9598, mag: 1.8, colorIdx: 1, isWish: false },
+      { id: "HIP 65378", name: "Mizar", raHours: 13.3987, decDeg: 54.9254, mag: 2.2, colorIdx: 1, isWish: false },
+      { id: "HIP 67301", name: "Alkaid", raHours: 13.7923, decDeg: 49.3133, mag: 1.9, colorIdx: 0, isWish: false }
     ];
 
-    // Keep naked-eye visible catalog stars balanced (mag <= 3.6)
-    for (let i = 0; i < 120; i++) {
-      const mag = 2.0 + (i % 4) * 0.45;
-      stars.push({
-        id: `GAIA DR3 ${5000000000 + i * 9731}`,
-        name: `Catalog #${i + 1}`,
-        raHours: ((i * 1.97) % 24),
-        decDeg: -70 + ((i * 31) % 145),
-        mag,
-        colorIdx: i % STAR_COLORS.length,
-        isWish: false,
-        sender: "",
-        wish: "",
-        twinklePhase: (i * 1.37) % (Math.PI * 2),
-        twinkleSpeed: 1.0 + (i % 6) * 0.22
-      });
-    }
-
     stars.forEach((s, idx) => {
-      if (s.twinklePhase === undefined) {
-        s.twinklePhase = idx * 0.9;
-        s.twinkleSpeed = 1.2 + (idx % 4) * 0.25;
-      }
+      s.twinklePhase = (idx * 1.13) % (Math.PI * 2);
+      s.twinkleSpeed = 1.0 + (idx % 5) * 0.22;
     });
 
     const deg2rad = (d) => (d * Math.PI) / 180;
@@ -332,7 +351,6 @@
     window.addEventListener("resize", resize);
     resize();
 
-    // Screen-aligned window projection (avoids pivot roll / sideways twist)
     function projectAzAlt(azDeg, altDeg) {
       const w = window.innerWidth;
       const h = window.innerHeight;
@@ -354,7 +372,7 @@
       const pt = projectAzAlt(star.az, star.alt);
       if (!pt) return null;
       const magBoost = Math.max(0, 2.2 - star.mag);
-      const radius = Math.max(1.2, 2.1 + magBoost * 1.15);
+      const radius = Math.max(1.3, 2.2 + magBoost * 1.15);
       return { x: pt.x, y: pt.y, radius };
     }
 
@@ -436,7 +454,7 @@
         const belowHorizon = star.alt < 0;
         const isSelected = star.id === selectedStarId;
         const twinkle = 0.85 + 0.15 * Math.sin(timeSec * star.twinkleSpeed + star.twinklePhase);
-        const magAlpha = star.mag <= 1.8 ? 1.0 : Math.max(0.42, 1.05 - (star.mag - 1.8) * 0.22);
+        const magAlpha = star.mag <= 1.8 ? 1.0 : Math.max(0.45, 1.05 - (star.mag - 1.8) * 0.22);
         const alpha = (belowHorizon ? 0.28 : magAlpha) * twinkle;
 
         const col = STAR_COLORS[star.colorIdx % STAR_COLORS.length];
