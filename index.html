@@ -112,7 +112,7 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading sky...</div>
+    <div class="badge" id="statusBadge">Loading sky... • v5</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
       <button id="gpsBtn" type="button">GPS</button>
@@ -132,6 +132,8 @@
   </form>
 
   <script>
+    const BUILD_VERSION = "v5";
+
     const canvas = document.getElementById("skyCanvas");
     const ctx = canvas.getContext("2d");
     const infoCard = document.getElementById("infoCard");
@@ -150,12 +152,18 @@
     let observerLon = 79.8612;
     let locLabel = "Colombo (Fallback)";
 
+    // Rendered angles vs smoothed sensor/drag targets
     let yaw = 0;
     let pitch = 30;
     let targetYaw = 0;
     let targetPitch = 30;
-    let lastRawYaw = null;
-    let lastRawPitch = null;
+
+    // Sensor low-pass state & deadband anchor
+    let filteredYaw = null;
+    let filteredPitch = null;
+    let anchorYaw = null;
+    let anchorPitch = null;
+    let usingAbsoluteSensor = false;
 
     let dragging = false;
     let movedDuringDrag = false;
@@ -240,7 +248,7 @@
       const modeLabel = useChristmasTarget
         ? "Dec 25, 2026 12:00 CET"
         : `Live: ${new Date(utcMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-      statusBadge.textContent = `${modeLabel} • ${locLabel} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°`;
+      statusBadge.textContent = `${modeLabel} • ${locLabel} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}° • ${BUILD_VERSION}`;
     }
 
     function updateStarPositions() {
@@ -254,14 +262,13 @@
     }
 
     function smoothAngles(dtSec) {
-      // Calmer smoothing factor to avoid rapid jitter and star streaks
-      const factor = 1 - Math.exp(-7.5 * dtSec);
+      const factor = 1 - Math.exp(-5.5 * dtSec);
       const deltaYaw = normalizeAngle(targetYaw - yaw);
-      if (Math.abs(deltaYaw) > 0.04) {
+      if (Math.abs(deltaYaw) > 0.03) {
         yaw = mod360(yaw + deltaYaw * factor);
       }
       const deltaPitch = targetPitch - pitch;
-      if (Math.abs(deltaPitch) > 0.04) {
+      if (Math.abs(deltaPitch) > 0.03) {
         pitch += deltaPitch * factor;
       }
     }
@@ -319,7 +326,7 @@
       lastFrameTime = now;
 
       smoothAngles(dtSec);
-      if (now - lastHudUpdate > 120) {
+      if (now - lastHudUpdate > 140) {
         updateStatusBadge();
         lastHudUpdate = now;
       }
@@ -503,48 +510,80 @@
     });
 
     let gotSensorSample = false;
-    function handleOrientation(ev) {
+    function handleOrientation(ev, isAbsolute) {
       if (dragging) return;
+      if (isAbsolute) {
+        usingAbsoluteSensor = true;
+      } else if (usingAbsoluteSensor) {
+        return;
+      }
+
       if (typeof ev.alpha === "number") {
         gotSensorSample = true;
-        const nextYaw = mod360(360 - ev.alpha);
-        if (lastRawYaw === null || Math.abs(normalizeAngle(nextYaw - lastRawYaw)) >= 0.35) {
-          lastRawYaw = nextYaw;
-          targetYaw = nextYaw;
+        const rawYaw = mod360(360 - ev.alpha);
+        if (filteredYaw === null) {
+          filteredYaw = rawYaw;
+          anchorYaw = rawYaw;
+          targetYaw = rawYaw;
+        } else {
+          // Low-pass filter sensor noise first
+          filteredYaw = mod360(filteredYaw + normalizeAngle(rawYaw - filteredYaw) * 0.18);
+          if (Math.abs(normalizeAngle(filteredYaw - anchorYaw)) >= 0.8) {
+            anchorYaw = filteredYaw;
+            targetYaw = filteredYaw;
+          }
         }
+
         if (typeof ev.beta === "number") {
-          const nextPitch = Math.max(-15, Math.min(85, 90 - Math.abs(ev.beta - 90)));
-          if (lastRawPitch === null || Math.abs(nextPitch - lastRawPitch) >= 0.35) {
-            lastRawPitch = nextPitch;
-            targetPitch = nextPitch;
+          const rawPitch = Math.max(-15, Math.min(85, 90 - Math.abs(ev.beta - 90)));
+          if (filteredPitch === null) {
+            filteredPitch = rawPitch;
+            anchorPitch = rawPitch;
+            targetPitch = rawPitch;
+          } else {
+            filteredPitch += (rawPitch - filteredPitch) * 0.18;
+            if (Math.abs(filteredPitch - anchorPitch) >= 0.8) {
+              anchorPitch = filteredPitch;
+              targetPitch = filteredPitch;
+            }
           }
         }
       }
     }
 
+    const onAbsOrientation = (ev) => handleOrientation(ev, true);
+    const onRelOrientation = (ev) => handleOrientation(ev, false);
+
     sensorBtn.addEventListener("click", async () => {
       gotSensorSample = false;
-      lastRawYaw = null;
-      lastRawPitch = null;
+      filteredYaw = null;
+      filteredPitch = null;
+      anchorYaw = null;
+      anchorPitch = null;
+      usingAbsoluteSensor = false;
+
+      window.removeEventListener("deviceorientationabsolute", onAbsOrientation, true);
+      window.removeEventListener("deviceorientation", onRelOrientation, true);
+
       try {
         if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
           const res = await DeviceOrientationEvent.requestPermission();
           if (res !== "granted") {
-            statusBadge.textContent = "Permission denied";
+            statusBadge.textContent = `Permission denied • ${BUILD_VERSION}`;
             return;
           }
         }
-        window.addEventListener("deviceorientationabsolute", handleOrientation, true);
-        window.addEventListener("deviceorientation", handleOrientation, true);
+        window.addEventListener("deviceorientationabsolute", onAbsOrientation, true);
+        window.addEventListener("deviceorientation", onRelOrientation, true);
         sensorBtn.textContent = "Compass Active";
         sensorBtn.classList.add("active");
         setTimeout(() => {
           if (!gotSensorSample) {
-            statusBadge.textContent = "No sensor stream • Drag mode active";
+            statusBadge.textContent = `No sensor stream • Drag mode active • ${BUILD_VERSION}`;
           }
         }, 1500);
       } catch {
-        statusBadge.textContent = "Drag mode active (Sensor unavailable)";
+        statusBadge.textContent = `Drag mode active (Sensor unavailable) • ${BUILD_VERSION}`;
       }
     });
   </script>
