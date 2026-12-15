@@ -199,7 +199,7 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading 3D sky... • v17</div>
+    <div class="badge" id="statusBadge">Loading 3D sky... • v18</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
       <button id="gpsBtn" type="button">GPS</button>
@@ -246,7 +246,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const BUILD_VERSION = "v17";
+    const BUILD_VERSION = "v18";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
     const TAP_HIT_RADIUS = 44;
     const EARTH_RADIUS_M = 6371000;
@@ -283,7 +283,7 @@
     let useChristmasTarget = true;
     let observerLat = 7.3490;
     let observerLon = 80.5250;
-    let observerAltM = 350; // Local elevation meters
+    let observerAltM = 350;
     let locLabel = "Hatharaliyadda";
 
     let aboveSkyOnly = true;
@@ -295,9 +295,9 @@
     let mapSpanDeg = 4.5;
 
     let yaw = 240;
-    let pitch = 18;
+    let pitch = 22;
     let targetYaw = 240;
-    let targetPitch = 18;
+    let targetPitch = 22;
 
     let sensorEnabled = false;
     let usingAbsoluteSensor = false;
@@ -458,21 +458,19 @@
     const mod360 = (d) => ((d % 360) + 360) % 360;
     const normalizeAngle = (deg) => ((deg + 180) % 360 + 360) % 360 - 180;
 
-    // --- TRUE 3D ENU (East, North, Up) VECTOR MATH ---
     function azAltToEnuUnit(azDeg, altDeg) {
       const az = deg2rad(azDeg);
       const alt = deg2rad(altDeg);
       const cosAlt = Math.cos(alt);
       return {
-        x: cosAlt * Math.sin(az), // East
-        y: cosAlt * Math.cos(az), // North
-        z: Math.sin(alt)          // Up
+        x: cosAlt * Math.sin(az),
+        y: cosAlt * Math.cos(az),
+        z: Math.sin(alt)
       };
     }
 
     function getCameraBasis3D(yawDeg, pitchDeg) {
       const forward = azAltToEnuUnit(yawDeg, pitchDeg);
-      // Right = normalize(forward x WorldUp(0,0,1)) = (fy, -fx, 0)
       let rx = forward.y;
       let ry = -forward.x;
       let rz = 0;
@@ -484,7 +482,6 @@
         rx /= rLen;
         ry /= rLen;
       }
-      // CamUp = right x forward
       const ux = ry * forward.z - rz * forward.y;
       const uy = rz * forward.x - rx * forward.z;
       const uz = rx * forward.y - ry * forward.x;
@@ -499,7 +496,6 @@
     function projectEnuUnit3D(uVec, camBasis) {
       const { forward, right, up } = camBasis;
       const dotF = uVec.x * forward.x + uVec.y * forward.y + uVec.z * forward.z;
-      // Behind camera hemisphere
       if (dotF <= 0.12) return null;
 
       const dotR = uVec.x * right.x + uVec.y * right.y + uVec.z * right.z;
@@ -585,8 +581,7 @@
       return { lat: rad2deg(lat2), lon: ((rad2deg(lon2) + 540) % 360) - 180 };
     }
 
-    // 3D ENU (x=East m, y=North m, z=Up m) from observer to target (lat, lon, altM)
-    function geoToEnu3D(obsLat, obsLon, obsAltM, tgtLat, tgtLon, tgtAltM) {
+    function geoToEnu3D(obsLat, obsLon, obsAltM, tgtLat, tgtLon, tgtAltM, isLandingApproach) {
       const lat0 = deg2rad(obsLat);
       const dLat = deg2rad(tgtLat - obsLat);
       const dLon = deg2rad(tgtLon - obsLon);
@@ -594,23 +589,27 @@
       const xEastM = EARTH_RADIUS_M * dLon * Math.cos(lat0);
       const yNorthM = EARTH_RADIUS_M * dLat;
       const groundDistM = Math.hypot(xEastM, yNorthM);
-      // Account for Earth curvature drop over longer distances
       const earthDropM = (groundDistM * groundDistM) / (2 * EARTH_RADIUS_M);
       const zUpM = (tgtAltM - obsAltM) - earthDropM;
 
-      const slantRangeM = Math.max(1, Math.hypot(xEastM, yNorthM, zUpM));
       const az = mod360(rad2deg(Math.atan2(xEastM, yNorthM)));
-      const alt = rad2deg(Math.atan2(zUpM, Math.max(1, groundDistM)));
+      let alt = rad2deg(Math.atan2(zUpM, Math.max(1, groundDistM)));
+
+      // Overhead sky-first clamp for landing approach so aircraft descend visibly in the sky
+      // without forcing the user to tilt the phone down toward the ground
+      if (isLandingApproach) {
+        alt = Math.max(6.5, Math.min(38, alt));
+      } else {
+        alt = Math.max(4.0, alt);
+      }
+
+      const enu = azAltToEnuUnit(az, alt);
 
       return {
         xEastM,
         yNorthM,
         zUpM,
-        enu: {
-          x: xEastM / slantRangeM,
-          y: yNorthM / slantRangeM,
-          z: zUpM / slantRangeM
-        },
+        enu,
         az,
         alt,
         distKm: groundDistM / 1000
@@ -630,13 +629,17 @@
       return { airport: best, distKm: bestDist };
     }
 
-    // Realistic 3D altitude profile: glide slope near airport hub, cruising altitude farther out
     function computeCorridorAltitudeM(cor, distFromHubKm) {
       const absD = Math.abs(distFromHubKm);
-      if (cor.isGlideSlope) {
-        // 3.2 deg glide slope (~56m per km) from airport elevation up to cruiseAltM
-        const climbM = cor.hubElevM + absD * 62;
-        return Math.min(cor.cruiseAltM, Math.max(cor.hubElevM + 80, climbM));
+      if (cor.isLandingApproach) {
+        // Smooth descent from cruise/approach altitude down to final sky approach (~750m above hub)
+        const descentM = cor.hubElevM + 750 + absD * 52;
+        return Math.min(cor.cruiseAltM, Math.max(cor.hubElevM + 750, descentM));
+      }
+      if (cor.isClimb) {
+        // Smooth climb from lower altitude up to cruise altitude
+        const climbM = cor.hubElevM + 1400 + Math.max(0, distFromHubKm + 130) * 34;
+        return Math.min(cor.cruiseAltM, Math.max(cor.hubElevM + 1400, climbM));
       }
       return cor.cruiseAltM;
     }
@@ -647,47 +650,50 @@
       const anchorLat = nearAirport ? airport.lat : observerLat;
       const anchorLon = nearAirport ? airport.lon : observerLon;
       const hubElevM = nearAirport ? airport.elevM : 100;
-      const hubTag = nearAirport ? `${airport.code} 3D Skyway` : "Local 3D Airway";
+      const hubTag = nearAirport ? `${airport.code} Skyway` : "Local Airway";
 
       const specs = [
         {
           id: "COR-1",
-          name: `${hubTag} • North-South High`,
-          airportCode: airport.code,
-          airportName: airport.name,
-          bearingDeg: 15,
-          cruiseAltM: 9800,
-          isGlideSlope: false,
-          hubElevM,
-          speedKts: 440,
-          cycleSec: 420,
-          phaseOffsetSec: 95
-        },
-        {
-          id: "COR-2",
-          name: `${hubTag} • East-West Trunk`,
-          airportCode: airport.code,
-          airportName: airport.name,
-          bearingDeg: 105,
-          cruiseAltM: 10800,
-          isGlideSlope: false,
-          hubElevM,
-          speedKts: 470,
-          cycleSec: 540,
-          phaseOffsetSec: 210
-        },
-        {
-          id: "COR-3",
-          name: `${hubTag} • 3D Glide-Slope Approach`,
+          name: `${hubTag} • Overhead Landing Approach`,
           airportCode: airport.code,
           airportName: airport.name,
           bearingDeg: 225,
           cruiseAltM: 7600,
-          isGlideSlope: true,
+          isLandingApproach: true,
+          isClimb: false,
           hubElevM,
-          speedKts: 310,
+          speedKts: 295,
           cycleSec: 360,
           phaseOffsetSec: 45
+        },
+        {
+          id: "COR-2",
+          name: `${hubTag} • Departure Climb`,
+          airportCode: airport.code,
+          airportName: airport.name,
+          bearingDeg: 45,
+          cruiseAltM: 10200,
+          isLandingApproach: false,
+          isClimb: true,
+          hubElevM,
+          speedKts: 380,
+          cycleSec: 420,
+          phaseOffsetSec: 95
+        },
+        {
+          id: "COR-3",
+          name: `${hubTag} • High Corridor`,
+          airportCode: airport.code,
+          airportName: airport.name,
+          bearingDeg: 105,
+          cruiseAltM: 10800,
+          isLandingApproach: false,
+          isClimb: false,
+          hubElevM,
+          speedKts: 465,
+          cycleSec: 540,
+          phaseOffsetSec: 210
         }
       ];
 
@@ -697,7 +703,15 @@
         for (let d = -130; d <= 130; d += 13) {
           const ptGeo = pointAlongBearing(anchorLat, anchorLon, sp.bearingDeg, d);
           const altM = computeCorridorAltitudeM(sp, d);
-          const pos = geoToEnu3D(observerLat, observerLon, observerAltM, ptGeo.lat, ptGeo.lon, altM);
+          const pos = geoToEnu3D(
+            observerLat,
+            observerLon,
+            observerAltM,
+            ptGeo.lat,
+            ptGeo.lon,
+            altM,
+            sp.isLandingApproach
+          );
           samplePoints.push({
             distKm: d,
             altM,
@@ -724,10 +738,22 @@
       if (!corridorsEnabled || !activeCorridors.length) return;
       for (const cor of activeCorridors) {
         const progress = ((timeSec % cor.cycleSec) / cor.cycleSec);
-        const alongKm = -130 + progress * 260;
+        // For landing approach, travel toward hub (from +130km toward -130km)
+        const alongKm = cor.isLandingApproach
+          ? 130 - progress * 260
+          : -130 + progress * 260;
+
         const ptGeo = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, alongKm);
         const altM = computeCorridorAltitudeM(cor, alongKm);
-        const pos = geoToEnu3D(observerLat, observerLon, observerAltM, ptGeo.lat, ptGeo.lon, altM);
+        const pos = geoToEnu3D(
+          observerLat,
+          observerLon,
+          observerAltM,
+          ptGeo.lat,
+          ptGeo.lon,
+          altM,
+          cor.isLandingApproach
+        );
         cor.markerEnu = pos.enu;
         cor.markerAz = pos.az;
         cor.markerAlt = pos.alt;
@@ -863,7 +889,7 @@
         ? Math.min(...activeCorridors.map((c) => c.nextPassMin))
         : null;
       const corrPart = corridorsEnabled && nextPass !== null ? ` • 🛫 Pass ~${nextPass}m` : "";
-      const skyPart = aboveSkyOnly ? "3D Above" : "3D AllSky";
+      const skyPart = aboveSkyOnly ? "Above" : "AllSky";
       statusBadge.textContent = `${modeLabel} • ${locLabel} • ${skyPart} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°${corrPart} • ${BUILD_VERSION}`;
     }
 
