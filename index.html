@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="si">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Christmas Sky View Prototype</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #050814;
+      color: #f4f7ff;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      touch-action: none;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; cursor: grab; }
+    canvas:active { cursor: grabbing; }
+
+    .hud-top {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      pointer-events: none;
+    }
+    .badge, button {
+      pointer-events: auto;
+      background: rgba(12, 19, 38, 0.82);
+      border: 1px solid rgba(160, 195, 255, 0.25);
+      color: #eef3ff;
+      padding: 8px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      backdrop-filter: blur(6px);
+    }
+    button { cursor: pointer; }
+    button:hover { background: rgba(28, 42, 78, 0.9); }
+
+    .wish-bar {
+      position: fixed;
+      bottom: 14px;
+      left: 14px;
+      right: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      background: rgba(10, 16, 32, 0.88);
+      border: 1px solid rgba(160, 195, 255, 0.22);
+      padding: 10px;
+      border-radius: 14px;
+      backdrop-filter: blur(8px);
+    }
+    .wish-bar input {
+      flex: 1 1 150px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #fff;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    .info-card {
+      position: fixed;
+      top: 64px;
+      right: 14px;
+      max-width: 280px;
+      background: rgba(10, 16, 32, 0.9);
+      border: 1px solid rgba(130, 185, 255, 0.35);
+      padding: 12px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.45;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="skyCanvas"></canvas>
+
+  <div class="hud-top">
+    <div class="badge" id="statusBadge">Drag කර අහස බලන්න • Target: Dec 25, 2026 12:00 CET</div>
+    <button id="sensorBtn" type="button">Compass / Gyro On</button>
+  </div>
+
+  <div class="info-card" id="infoCard"></div>
+
+  <form class="wish-bar" id="wishForm">
+    <input id="senderInput" type="text" placeholder="ඔබේ නම (උදා: Nimal)" required />
+    <input id="wishInput" type="text" placeholder="Christmas පණිවුඩය / Wish..." required />
+    <button type="submit">Assign Star</button>
+  </form>
+
+  <script>
+    const canvas = document.getElementById("skyCanvas");
+    const ctx = canvas.getContext("2d");
+    const infoCard = document.getElementById("infoCard");
+    const statusBadge = document.getElementById("statusBadge");
+    const sensorBtn = document.getElementById("sensorBtn");
+
+    let yaw = 0;    // horizontal look angle (degrees)
+    let pitch = 25; // vertical elevation angle (degrees)
+    let dragging = false;
+    let movedDuringDrag = false;
+    let lastX = 0, lastY = 0;
+
+    // Sample catalog-style stars + community wish stars
+    const stars = [
+      { id: "HIP 32349", name: "Sirius Star", sender: "Peace Wish", wish: "May light guide every home.", az: 120, alt: 35, mag: 1.2, isWish: false },
+      { id: "GAIA DR3 4472832190", name: "Dawn Beacon", sender: "Rome", wish: "Hope and calm for all.", az: 185, alt: 48, mag: 1.8, isWish: true },
+      { id: "HIP 91262", name: "Vega Promise", sender: "Colombo", wish: "Warmth and kindness this Christmas.", az: 245, alt: 55, mag: 1.5, isWish: true }
+    ];
+
+    // Add background stars
+    for (let i = 0; i < 180; i++) {
+      stars.push({
+        id: `GAIA-BG-${1000 + i}`,
+        name: `Star #${i + 1}`,
+        sender: "",
+        wish: "",
+        az: Math.random() * 360,
+        alt: 5 + Math.random() * 80,
+        mag: 2.2 + Math.random() * 2.5,
+        isWish: false
+      });
+    }
+
+    function resize() {
+      canvas.width = window.innerWidth * devicePixelRatio;
+      canvas.height = window.innerHeight * devicePixelRatio;
+      ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    function normalizeAngle(deg) {
+      return ((deg + 180) % 360 + 360) % 360 - 180;
+    }
+
+    function projectStar(star) {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const fovX = 90;
+      const fovY = 65;
+      const dAz = normalizeAngle(star.az - yaw);
+      const dAlt = star.alt - pitch;
+
+      if (Math.abs(dAz) > fovX * 0.7 || Math.abs(dAlt) > fovY * 0.7) return null;
+
+      const x = w / 2 + (dAz / (fovX / 2)) * (w / 2);
+      const y = h / 2 - (dAlt / (fovY / 2)) * (h / 2);
+      const radius = Math.max(1.2, 4.8 - star.mag);
+      return { x, y, radius };
+    }
+
+    function draw() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, "#040712");
+      grad.addColorStop(1, "#0d1b36");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      for (const star of stars) {
+        const p = projectStar(star);
+        if (!p) continue;
+        star._screen = p;
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fillStyle = star.isWish ? "#ffe27a" : "#dce8ff";
+        ctx.fill();
+
+        if (star.isWish) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.radius + 5, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(255, 226, 122, 0.35)";
+          ctx.stroke();
+
+          ctx.fillStyle = "#ffe99c";
+          ctx.font = "12px system-ui";
+          ctx.fillText(star.name, p.x + 8, p.y + 4);
+        }
+      }
+
+      requestAnimationFrame(draw);
+    }
+    draw();
+
+    canvas.addEventListener("pointerdown", (e) => {
+      dragging = true;
+      movedDuringDrag = false;
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+
+    window.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      if (Math.hypot(dx, dy) > 4) movedDuringDrag = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      yaw = (yaw - dx * 0.25 + 360) % 360;
+      pitch = Math.max(-10, Math.min(85, pitch + dy * 0.25));
+    });
+
+    window.addEventListener("pointerup", (e) => {
+      if (!dragging) return;
+      dragging = false;
+      if (!movedDuringDrag) {
+        const hit = stars.find((s) => {
+          if (!s._screen) return false;
+          const dx = s._screen.x - e.clientX;
+          const dy = s._screen.y - e.clientY;
+          return Math.hypot(dx, dy) <= Math.max(14, s._screen.radius + 8);
+        });
+
+        if (hit) {
+          infoCard.style.display = "block";
+          infoCard.innerHTML = `
+            <strong>${hit.name}</strong><br/>
+            Catalog ID: <code>${hit.id}</code><br/>
+            Az/Alt: ${hit.az.toFixed(1)}° / ${hit.alt.toFixed(1)}°
+            ${hit.isWish ? `<hr style="margin:6px 0;opacity:.25"/><em>"${hit.wish}"</em><br/><small>— ${hit.sender}</small>` : ""}
+          `;
+        } else {
+          infoCard.style.display = "none";
+        }
+      }
+    });
+
+    document.getElementById("wishForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const sender = document.getElementById("senderInput").value.trim();
+      const wish = document.getElementById("wishInput").value.trim();
+      if (!sender || !wish) return;
+
+      const idx = stars.filter((s) => s.isWish).length + 1;
+      const newStar = {
+        id: `GAIA DR3 ${Math.floor(1000000000 + Math.random() * 8999999999)}`,
+        name: `${sender}'s Star #${idx}`,
+        sender,
+        wish,
+        az: Math.round((yaw + (Math.random() * 40 - 20) + 360) % 360),
+        alt: Math.round(Math.max(15, Math.min(75, pitch + (Math.random() * 24 - 12)))),
+        mag: 1.4,
+        isWish: true
+      };
+      stars.push(newStar);
+      yaw = newStar.az;
+      pitch = newStar.alt;
+      e.target.reset();
+    });
+
+    let gotSensorSample = false;
+    function handleOrientation(ev) {
+      if (typeof ev.alpha === "number") {
+        gotSensorSample = true;
+        yaw = (360 - ev.alpha) % 360;
+        if (typeof ev.beta === "number") {
+          pitch = Math.max(-10, Math.min(85, 90 - Math.abs(ev.beta - 90)));
+        }
+        statusBadge.textContent = `Compass Active • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°`;
+      }
+    }
+
+    sensorBtn.addEventListener("click", async () => {
+      gotSensorSample = false;
+      try {
+        if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+          const res = await DeviceOrientationEvent.requestPermission();
+          if (res !== "granted") {
+            statusBadge.textContent = "Permission denied";
+            return;
+          }
+        }
+        window.addEventListener("deviceorientationabsolute", handleOrientation, true);
+        window.addEventListener("deviceorientation", handleOrientation, true);
+        sensorBtn.textContent = "Compass Active";
+        statusBadge.textContent = "Listening for sensor...";
+        setTimeout(() => {
+          if (!gotSensorSample) {
+            statusBadge.textContent = "No sensor stream • Drag mode active";
+          }
+        }, 1500);
+      } catch {
+        statusBadge.textContent = "Drag mode active (Sensor unavailable)";
+      }
+    });
+  </script>
+</body>
+</html>
