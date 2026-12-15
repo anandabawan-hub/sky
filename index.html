@@ -150,11 +150,12 @@
     let observerLon = 79.8612;
     let locLabel = "Colombo (Fallback)";
 
-    // Current rendered angles & target angles for smooth motion
     let yaw = 0;
     let pitch = 30;
     let targetYaw = 0;
     let targetPitch = 30;
+    let lastRawYaw = null;
+    let lastRawPitch = null;
 
     let dragging = false;
     let movedDuringDrag = false;
@@ -253,11 +254,16 @@
     }
 
     function smoothAngles(dtSec) {
-      // Smooth shortest-path interpolation for yaw and pitch
-      const factor = 1 - Math.exp(-14 * dtSec);
+      // Calmer smoothing factor to avoid rapid jitter and star streaks
+      const factor = 1 - Math.exp(-7.5 * dtSec);
       const deltaYaw = normalizeAngle(targetYaw - yaw);
-      yaw = mod360(yaw + deltaYaw * factor);
-      pitch += (targetPitch - pitch) * factor;
+      if (Math.abs(deltaYaw) > 0.04) {
+        yaw = mod360(yaw + deltaYaw * factor);
+      }
+      const deltaPitch = targetPitch - pitch;
+      if (Math.abs(deltaPitch) > 0.04) {
+        pitch += deltaPitch * factor;
+      }
     }
 
     function resize() {
@@ -313,7 +319,7 @@
       lastFrameTime = now;
 
       smoothAngles(dtSec);
-      if (now - lastHudUpdate > 90) {
+      if (now - lastHudUpdate > 120) {
         updateStatusBadge();
         lastHudUpdate = now;
       }
@@ -430,8 +436,8 @@
       if (Math.hypot(dx, dy) > 5) movedDuringDrag = true;
       lastX = e.clientX;
       lastY = e.clientY;
-      targetYaw = mod360(targetYaw - dx * 0.25);
-      targetPitch = Math.max(-15, Math.min(85, targetPitch + dy * 0.25));
+      targetYaw = mod360(targetYaw - dx * 0.22);
+      targetPitch = Math.max(-15, Math.min(85, targetPitch + dy * 0.22));
     });
 
     function showStarCard(star) {
@@ -498,17 +504,28 @@
 
     let gotSensorSample = false;
     function handleOrientation(ev) {
+      if (dragging) return;
       if (typeof ev.alpha === "number") {
         gotSensorSample = true;
-        targetYaw = mod360(360 - ev.alpha);
+        const nextYaw = mod360(360 - ev.alpha);
+        if (lastRawYaw === null || Math.abs(normalizeAngle(nextYaw - lastRawYaw)) >= 0.35) {
+          lastRawYaw = nextYaw;
+          targetYaw = nextYaw;
+        }
         if (typeof ev.beta === "number") {
-          targetPitch = Math.max(-15, Math.min(85, 90 - Math.abs(ev.beta - 90)));
+          const nextPitch = Math.max(-15, Math.min(85, 90 - Math.abs(ev.beta - 90)));
+          if (lastRawPitch === null || Math.abs(nextPitch - lastRawPitch) >= 0.35) {
+            lastRawPitch = nextPitch;
+            targetPitch = nextPitch;
+          }
         }
       }
     }
 
     sensorBtn.addEventListener("click", async () => {
       gotSensorSample = false;
+      lastRawYaw = null;
+      lastRawPitch = null;
       try {
         if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
           const res = await DeviceOrientationEvent.requestPermission();
