@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Christmas Sky View — Real Coordinates</title>
+  <title>Christmas Sky View — 3D Coordinates</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -167,7 +167,7 @@
       position: fixed;
       top: 112px;
       right: 10px;
-      max-width: 315px;
+      max-width: 320px;
       background: rgba(10, 16, 32, 0.95);
       border: 1px solid rgba(130, 185, 255, 0.4);
       padding: 11px 32px 11px 12px;
@@ -199,13 +199,13 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading sky... • v16</div>
+    <div class="badge" id="statusBadge">Loading 3D sky... • v17</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
       <button id="gpsBtn" type="button">GPS</button>
       <button id="mapToggleBtn" type="button">🗺️ OSM Map</button>
       <button id="skyFilterBtn" type="button" class="active">Above Sky</button>
-      <button id="corridorBtn" type="button">🛫 Corridors</button>
+      <button id="corridorBtn" type="button">🛫 3D Corridors</button>
       <button id="sensorBtn" type="button">Compass / Gyro On</button>
       <button id="resetWishesBtn" type="button">Reset Wishes</button>
     </div>
@@ -221,7 +221,7 @@
         <canvas id="fallbackMapCanvas"></canvas>
       </div>
       <div class="loc-caption">
-        <span>Click map or airport marker to set location</span>
+        <span>Click map or airport marker to set 3D origin</span>
         <span id="mapCoordsReadout">7.3490°, 80.5250°</span>
       </div>
     </div>
@@ -246,10 +246,11 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const BUILD_VERSION = "v16";
+    const BUILD_VERSION = "v17";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
     const TAP_HIT_RADIUS = 44;
     const EARTH_RADIUS_M = 6371000;
+    const CAMERA_FOV_DEG = 62;
 
     const canvas = document.getElementById("skyCanvas");
     const ctx = canvas.getContext("2d");
@@ -282,20 +283,19 @@
     let useChristmasTarget = true;
     let observerLat = 7.3490;
     let observerLon = 80.5250;
+    let observerAltM = 350; // Local elevation meters
     let locLabel = "Hatharaliyadda";
 
-    // When true, hide below-horizon (alt < 0) stars & corridors so pointing up shows true sky + air corridors
     let aboveSkyOnly = true;
 
-    // Leaflet & fallback map state
     let leafletMap = null;
     let leafletMarker = null;
     let leafletCorridorLines = [];
     let leafletAirportMarkers = [];
     let mapSpanDeg = 4.5;
 
-    let yaw = 240; // Facing west/southwest toward CMB/corridors at start
-    let pitch = 18; // Pointing toward sky above horizon
+    let yaw = 240;
+    let pitch = 18;
     let targetYaw = 240;
     let targetPitch = 18;
 
@@ -321,15 +321,15 @@
     let activeCorridors = [];
 
     const AIRPORTS = [
-      { code: "CMB", name: "Bandaranaike Intl (Colombo)", lat: 7.1808, lon: 79.8841 },
-      { code: "HRI", name: "Mattala Rajapaksa Intl", lat: 6.2845, lon: 81.1242 },
-      { code: "MAA", name: "Chennai Intl", lat: 12.9941, lon: 80.1709 },
-      { code: "COK", name: "Cochin Intl", lat: 10.1520, lon: 76.4019 },
-      { code: "SIN", name: "Singapore Changi", lat: 1.3644, lon: 103.9915 },
-      { code: "BKK", name: "Suvarnabhumi (Bangkok)", lat: 13.6900, lon: 100.7501 },
-      { code: "DXB", name: "Dubai Intl", lat: 25.2532, lon: 55.3657 },
-      { code: "FCO", name: "Rome Fiumicino", lat: 41.8003, lon: 12.2389 },
-      { code: "LHR", name: "London Heathrow", lat: 51.4700, lon: -0.4543 }
+      { code: "CMB", name: "Bandaranaike Intl (Colombo)", lat: 7.1808, lon: 79.8841, elevM: 9 },
+      { code: "HRI", name: "Mattala Rajapaksa Intl", lat: 6.2845, lon: 81.1242, elevM: 48 },
+      { code: "MAA", name: "Chennai Intl", lat: 12.9941, lon: 80.1709, elevM: 16 },
+      { code: "COK", name: "Cochin Intl", lat: 10.1520, lon: 76.4019, elevM: 9 },
+      { code: "SIN", name: "Singapore Changi", lat: 1.3644, lon: 103.9915, elevM: 7 },
+      { code: "BKK", name: "Suvarnabhumi (Bangkok)", lat: 13.6900, lon: 100.7501, elevM: 2 },
+      { code: "DXB", name: "Dubai Intl", lat: 25.2532, lon: 55.3657, elevM: 19 },
+      { code: "FCO", name: "Rome Fiumicino", lat: 41.8003, lon: 12.2389, elevM: 5 },
+      { code: "LHR", name: "London Heathrow", lat: 51.4700, lon: -0.4543, elevM: 25 }
     ];
 
     const STAR_COLORS = [
@@ -458,6 +458,64 @@
     const mod360 = (d) => ((d % 360) + 360) % 360;
     const normalizeAngle = (deg) => ((deg + 180) % 360 + 360) % 360 - 180;
 
+    // --- TRUE 3D ENU (East, North, Up) VECTOR MATH ---
+    function azAltToEnuUnit(azDeg, altDeg) {
+      const az = deg2rad(azDeg);
+      const alt = deg2rad(altDeg);
+      const cosAlt = Math.cos(alt);
+      return {
+        x: cosAlt * Math.sin(az), // East
+        y: cosAlt * Math.cos(az), // North
+        z: Math.sin(alt)          // Up
+      };
+    }
+
+    function getCameraBasis3D(yawDeg, pitchDeg) {
+      const forward = azAltToEnuUnit(yawDeg, pitchDeg);
+      // Right = normalize(forward x WorldUp(0,0,1)) = (fy, -fx, 0)
+      let rx = forward.y;
+      let ry = -forward.x;
+      let rz = 0;
+      const rLen = Math.hypot(rx, ry, rz);
+      if (rLen < 1e-6) {
+        rx = 1;
+        ry = 0;
+      } else {
+        rx /= rLen;
+        ry /= rLen;
+      }
+      // CamUp = right x forward
+      const ux = ry * forward.z - rz * forward.y;
+      const uy = rz * forward.x - rx * forward.z;
+      const uz = rx * forward.y - ry * forward.x;
+
+      return {
+        forward,
+        right: { x: rx, y: ry, z: rz },
+        up: { x: ux, y: uy, z: uz }
+      };
+    }
+
+    function projectEnuUnit3D(uVec, camBasis) {
+      const { forward, right, up } = camBasis;
+      const dotF = uVec.x * forward.x + uVec.y * forward.y + uVec.z * forward.z;
+      // Behind camera hemisphere
+      if (dotF <= 0.12) return null;
+
+      const dotR = uVec.x * right.x + uVec.y * right.y + uVec.z * right.z;
+      const dotU = uVec.x * up.x + uVec.y * up.y + uVec.z * up.z;
+
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const focal = (h * 0.5) / Math.tan(deg2rad(CAMERA_FOV_DEG * 0.5));
+
+      const x = w * 0.5 + (dotR / dotF) * focal;
+      const y = h * 0.5 - (dotU / dotF) * focal;
+
+      if (x < -80 || x > w + 80 || y < -80 || y > h + 80) return null;
+      return { x, y, dotF };
+    }
+
     function getGMSTDeg(utcMs) {
       const jd = utcMs / 86400000 + 2440587.5;
       const d = jd - 2451545.0;
@@ -465,7 +523,7 @@
       return mod360(gmst);
     }
 
-    function raDecToAzAlt(raHours, decDeg, latDeg, lonDeg, utcMs) {
+    function raDecToEnu3D(raHours, decDeg, latDeg, lonDeg, utcMs) {
       const gmstDeg = getGMSTDeg(utcMs);
       const lstDeg = mod360(gmstDeg + lonDeg);
       const raDeg = raHours * 15;
@@ -490,9 +548,12 @@
         azRad = 2 * Math.PI - azRad;
       }
 
+      const az = mod360(rad2deg(azRad));
+      const alt = rad2deg(altRad);
       return {
-        az: mod360(rad2deg(azRad)),
-        alt: rad2deg(altRad)
+        az,
+        alt,
+        enu: azAltToEnuUnit(az, alt)
       };
     }
 
@@ -524,26 +585,36 @@
       return { lat: rad2deg(lat2), lon: ((rad2deg(lon2) + 540) % 360) - 180 };
     }
 
-    function geoToAzAlt(obsLat, obsLon, tgtLat, tgtLon, altMeters) {
-      const lat1 = deg2rad(obsLat);
-      const lat2 = deg2rad(tgtLat);
+    // 3D ENU (x=East m, y=North m, z=Up m) from observer to target (lat, lon, altM)
+    function geoToEnu3D(obsLat, obsLon, obsAltM, tgtLat, tgtLon, tgtAltM) {
+      const lat0 = deg2rad(obsLat);
       const dLat = deg2rad(tgtLat - obsLat);
       const dLon = deg2rad(tgtLon - obsLon);
 
-      const a =
-        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-      const groundDistM = EARTH_RADIUS_M * c;
+      const xEastM = EARTH_RADIUS_M * dLon * Math.cos(lat0);
+      const yNorthM = EARTH_RADIUS_M * dLat;
+      const groundDistM = Math.hypot(xEastM, yNorthM);
+      // Account for Earth curvature drop over longer distances
+      const earthDropM = (groundDistM * groundDistM) / (2 * EARTH_RADIUS_M);
+      const zUpM = (tgtAltM - obsAltM) - earthDropM;
 
-      const y = Math.sin(dLon) * Math.cos(lat2);
-      const x =
-        Math.cos(lat1) * Math.sin(lat2) -
-        Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
-      const az = mod360(rad2deg(Math.atan2(y, x)));
-      const alt = rad2deg(Math.atan2(altMeters, Math.max(1, groundDistM)));
+      const slantRangeM = Math.max(1, Math.hypot(xEastM, yNorthM, zUpM));
+      const az = mod360(rad2deg(Math.atan2(xEastM, yNorthM)));
+      const alt = rad2deg(Math.atan2(zUpM, Math.max(1, groundDistM)));
 
-      return { az, alt, distKm: groundDistM / 1000 };
+      return {
+        xEastM,
+        yNorthM,
+        zUpM,
+        enu: {
+          x: xEastM / slantRangeM,
+          y: yNorthM / slantRangeM,
+          z: zUpM / slantRangeM
+        },
+        az,
+        alt,
+        distKm: groundDistM / 1000
+      };
     }
 
     function findNearestAirport(lat, lon) {
@@ -559,21 +630,36 @@
       return { airport: best, distKm: bestDist };
     }
 
+    // Realistic 3D altitude profile: glide slope near airport hub, cruising altitude farther out
+    function computeCorridorAltitudeM(cor, distFromHubKm) {
+      const absD = Math.abs(distFromHubKm);
+      if (cor.isGlideSlope) {
+        // 3.2 deg glide slope (~56m per km) from airport elevation up to cruiseAltM
+        const climbM = cor.hubElevM + absD * 62;
+        return Math.min(cor.cruiseAltM, Math.max(cor.hubElevM + 80, climbM));
+      }
+      return cor.cruiseAltM;
+    }
+
     function rebuildCorridors(utcMs) {
       const { airport, distKm: apDistKm } = findNearestAirport(observerLat, observerLon);
-      const anchorLat = apDistKm < 260 ? airport.lat : observerLat;
-      const anchorLon = apDistKm < 260 ? airport.lon : observerLon;
-      const hubTag = apDistKm < 260 ? `${airport.code} Skyway` : "Local Airway";
+      const nearAirport = apDistKm < 260;
+      const anchorLat = nearAirport ? airport.lat : observerLat;
+      const anchorLon = nearAirport ? airport.lon : observerLon;
+      const hubElevM = nearAirport ? airport.elevM : 100;
+      const hubTag = nearAirport ? `${airport.code} 3D Skyway` : "Local 3D Airway";
 
       const specs = [
         {
           id: "COR-1",
-          name: `${hubTag} • North-South Corridor`,
+          name: `${hubTag} • North-South High`,
           airportCode: airport.code,
           airportName: airport.name,
           bearingDeg: 15,
-          altMeters: 9200,
-          speedKts: 435,
+          cruiseAltM: 9800,
+          isGlideSlope: false,
+          hubElevM,
+          speedKts: 440,
           cycleSec: 420,
           phaseOffsetSec: 95
         },
@@ -583,19 +669,23 @@
           airportCode: airport.code,
           airportName: airport.name,
           bearingDeg: 105,
-          altMeters: 10600,
-          speedKts: 465,
+          cruiseAltM: 10800,
+          isGlideSlope: false,
+          hubElevM,
+          speedKts: 470,
           cycleSec: 540,
           phaseOffsetSec: 210
         },
         {
           id: "COR-3",
-          name: `${hubTag} • Approach Arc`,
+          name: `${hubTag} • 3D Glide-Slope Approach`,
           airportCode: airport.code,
           airportName: airport.name,
-          bearingDeg: 255,
-          altMeters: 5600,
-          speedKts: 350,
+          bearingDeg: 225,
+          cruiseAltM: 7600,
+          isGlideSlope: true,
+          hubElevM,
+          speedKts: 310,
           cycleSec: 360,
           phaseOffsetSec: 45
         }
@@ -604,11 +694,14 @@
       const secOfDay = Math.floor(utcMs / 1000);
       activeCorridors = specs.map((sp) => {
         const samplePoints = [];
-        for (let d = -140; d <= 140; d += 28) {
+        for (let d = -130; d <= 130; d += 13) {
           const ptGeo = pointAlongBearing(anchorLat, anchorLon, sp.bearingDeg, d);
-          const pos = geoToAzAlt(observerLat, observerLon, ptGeo.lat, ptGeo.lon, sp.altMeters);
+          const altM = computeCorridorAltitudeM(sp, d);
+          const pos = geoToEnu3D(observerLat, observerLon, observerAltM, ptGeo.lat, ptGeo.lon, altM);
           samplePoints.push({
             distKm: d,
+            altM,
+            enu: pos.enu,
             az: pos.az,
             alt: pos.alt
           });
@@ -631,11 +724,14 @@
       if (!corridorsEnabled || !activeCorridors.length) return;
       for (const cor of activeCorridors) {
         const progress = ((timeSec % cor.cycleSec) / cor.cycleSec);
-        const alongKm = -140 + progress * 280;
+        const alongKm = -130 + progress * 260;
         const ptGeo = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, alongKm);
-        const pos = geoToAzAlt(observerLat, observerLon, ptGeo.lat, ptGeo.lon, cor.altMeters);
+        const altM = computeCorridorAltitudeM(cor, alongKm);
+        const pos = geoToEnu3D(observerLat, observerLon, observerAltM, ptGeo.lat, ptGeo.lon, altM);
+        cor.markerEnu = pos.enu;
         cor.markerAz = pos.az;
         cor.markerAlt = pos.alt;
+        cor.markerAltM = altM;
         cor.markerDistKm = pos.distKm;
       }
     }
@@ -680,7 +776,7 @@
 
           apM.on("click", (ev) => {
             L.DomEvent.stopPropagation(ev);
-            setObserverLocation(ap.lat, ap.lon, `${ap.code} (${ap.lat.toFixed(2)}°, ${ap.lon.toFixed(2)}°)`);
+            setObserverLocation(ap.lat, ap.lon, `${ap.code} (${ap.lat.toFixed(2)}°, ${ap.lon.toFixed(2)}°)`, ap.elevM + 10);
           });
           leafletAirportMarkers.push(apM);
         }
@@ -689,7 +785,8 @@
           setObserverLocation(
             ev.latlng.lat,
             ev.latlng.lng,
-            `OSM (${ev.latlng.lat.toFixed(2)}°, ${ev.latlng.lng.toFixed(2)}°)`
+            `OSM (${ev.latlng.lat.toFixed(2)}°, ${ev.latlng.lng.toFixed(2)}°)`,
+            120
           );
         });
       } else {
@@ -708,8 +805,8 @@
 
       if (corridorsEnabled) {
         for (const cor of activeCorridors) {
-          const pA = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, -140);
-          const pB = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, 140);
+          const pA = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, -130);
+          const pB = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, 130);
           const poly = L.polyline([[pA.lat, pA.lon], [pB.lat, pB.lon]], {
             color: "#6ef2b0",
             weight: 2,
@@ -742,12 +839,10 @@
       const lonMin = observerLon - mapSpanDeg * 0.65;
       const lonMax = observerLon + mapSpanDeg * 0.65;
 
-      const geoToMap = (lat, lon) => ({
-        x: ((lon - lonMin) / (lonMax - lonMin)) * w,
-        y: h - ((lat - latMin) / (latMax - latMin)) * h
-      });
-
-      const obsPt = geoToMap(observerLat, observerLon);
+      const obsPt = {
+        x: ((observerLon - lonMin) / (lonMax - lonMin)) * w,
+        y: h - ((observerLat - latMin) / (latMax - latMin)) * h
+      };
       fallbackMapCtx.strokeStyle = "#ffe27a";
       fallbackMapCtx.beginPath();
       fallbackMapCtx.arc(obsPt.x, obsPt.y, 7, 0, Math.PI * 2);
@@ -768,16 +863,17 @@
         ? Math.min(...activeCorridors.map((c) => c.nextPassMin))
         : null;
       const corrPart = corridorsEnabled && nextPass !== null ? ` • 🛫 Pass ~${nextPass}m` : "";
-      const skyPart = aboveSkyOnly ? "Above" : "AllSky";
+      const skyPart = aboveSkyOnly ? "3D Above" : "3D AllSky";
       statusBadge.textContent = `${modeLabel} • ${locLabel} • ${skyPart} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°${corrPart} • ${BUILD_VERSION}`;
     }
 
     function updateStarPositions() {
       const utcMs = getActiveUtcMs();
       for (const s of stars) {
-        const { az, alt } = raDecToAzAlt(s.raHours, s.decDeg, observerLat, observerLon, utcMs);
-        s.az = az;
-        s.alt = alt;
+        const res = raDecToEnu3D(s.raHours, s.decDeg, observerLat, observerLon, utcMs);
+        s.az = res.az;
+        s.alt = res.alt;
+        s.enu = res.enu;
       }
       rebuildCorridors(utcMs);
       updateCorridorMarkers(performance.now() * 0.001);
@@ -787,9 +883,10 @@
       }
     }
 
-    function setObserverLocation(lat, lon, label) {
+    function setObserverLocation(lat, lon, label, altM = 120) {
       observerLat = lat;
       observerLon = lon;
+      observerAltM = altM;
       locLabel = label;
       latInput.value = lat.toFixed(4);
       lonInput.value = lon.toFixed(4);
@@ -849,49 +946,37 @@
     window.addEventListener("resize", resize);
     resize();
 
-    function projectAzAlt(azDeg, altDeg) {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      const fovX = 64;
-      const fovY = 48;
-
-      const dAz = normalizeAngle(azDeg - yaw);
-      const dAlt = altDeg - pitch;
-
-      if (Math.abs(dAz) > fovX * 0.85 || Math.abs(dAlt) > fovY * 0.85) return null;
-
-      return {
-        x: w / 2 + (dAz / (fovX / 2)) * (w / 2),
-        y: h / 2 - (dAlt / (fovY / 2)) * (h / 2)
-      };
-    }
-
-    function projectStar(star) {
+    function projectStar3D(star, camBasis) {
       if (aboveSkyOnly && star.alt < 0) return null;
-      const pt = projectAzAlt(star.az, star.alt);
+      const pt = projectEnuUnit3D(star.enu, camBasis);
       if (!pt) return null;
       const magBoost = Math.max(0, 2.2 - star.mag);
       const radius = Math.max(1.3, 2.2 + magBoost * 1.15);
       return { x: pt.x, y: pt.y, radius };
     }
 
-    function drawHorizonAndCardinals() {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      const fovY = 48;
-      const dAlt = 0 - pitch;
-
+    function drawHorizonAndCardinals3D(camBasis) {
       ctx.save();
-      if (Math.abs(dAlt) <= fovY * 0.85) {
-        const y = h / 2 - (dAlt / (fovY / 2)) * (h / 2);
-        ctx.strokeStyle = "rgba(130, 185, 255, 0.25)";
-        ctx.setLineDash([6, 6]);
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(w, y);
-        ctx.stroke();
-        ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(130, 185, 255, 0.26)";
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      let penDown = false;
+      for (let az = 0; az <= 360; az += 5) {
+        const u = azAltToEnuUnit(az, 0);
+        const pt = projectEnuUnit3D(u, camBasis);
+        if (pt) {
+          if (!penDown) {
+            ctx.moveTo(pt.x, pt.y);
+            penDown = true;
+          } else {
+            ctx.lineTo(pt.x, pt.y);
+          }
+        } else {
+          penDown = false;
+        }
       }
+      ctx.stroke();
+      ctx.setLineDash([]);
 
       const cardinals = [
         { label: "N", az: 0 },
@@ -907,7 +992,7 @@
       ctx.font = "11px system-ui";
       ctx.textAlign = "center";
       for (const c of cardinals) {
-        const pt = projectAzAlt(c.az, 2.0);
+        const pt = projectEnuUnit3D(azAltToEnuUnit(c.az, 2.0), camBasis);
         if (!pt) continue;
         const isMain = c.label.length === 1;
         ctx.fillStyle = isMain ? "rgba(185, 218, 255, 0.78)" : "rgba(155, 190, 235, 0.48)";
@@ -916,25 +1001,24 @@
       ctx.restore();
     }
 
-    function drawCorridorsLayer() {
+    function drawCorridorsLayer3D(camBasis) {
       if (!corridorsEnabled || !activeCorridors.length) return;
 
       ctx.save();
       for (const cor of activeCorridors) {
         const isSel = cor.id === selectedCorridorId;
-        ctx.strokeStyle = isSel ? "rgba(156, 255, 206, 0.85)" : "rgba(110, 242, 176, 0.38)";
+        ctx.strokeStyle = isSel ? "rgba(156, 255, 206, 0.86)" : "rgba(110, 242, 176, 0.4)";
         ctx.lineWidth = isSel ? 2.2 : 1.4;
         ctx.setLineDash([7, 6]);
 
         let penDown = false;
         ctx.beginPath();
         for (const sp of cor.samplePoints) {
-          // Only draw corridor segments above horizon in sky view
           if (sp.alt < 0) {
             penDown = false;
             continue;
           }
-          const pt = projectAzAlt(sp.az, sp.alt);
+          const pt = projectEnuUnit3D(sp.enu, camBasis);
           if (pt) {
             if (!penDown) {
               ctx.moveTo(pt.x, pt.y);
@@ -949,14 +1033,14 @@
         ctx.stroke();
         ctx.setLineDash([]);
 
-        if (cor.markerAlt >= 0) {
-          const mPt = projectAzAlt(cor.markerAz, cor.markerAlt);
+        if (cor.markerAlt >= 0 && cor.markerEnu) {
+          const mPt = projectEnuUnit3D(cor.markerEnu, camBasis);
           if (mPt) {
             cor._screen = { x: mPt.x, y: mPt.y, radius: 9 };
 
             ctx.fillStyle = isSel ? "#b8ffd9" : "#6ef2b0";
             ctx.beginPath();
-            ctx.arc(mPt.x, mPt.y, isSel ? 5 : 3.8, 0, Math.PI * 2);
+            ctx.arc(mPt.x, mPt.y, isSel ? 5.2 : 4, 0, Math.PI * 2);
             ctx.fill();
 
             ctx.fillStyle = "rgba(156, 255, 206, 0.92)";
@@ -1064,6 +1148,8 @@
         lastHudUpdate = now;
       }
 
+      const camBasis = getCameraBasis3D(yaw, pitch);
+
       const w = window.innerWidth;
       const h = window.innerHeight;
       const grad = ctx.createLinearGradient(0, 0, 0, h);
@@ -1072,11 +1158,11 @@
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
-      drawHorizonAndCardinals();
-      drawCorridorsLayer();
+      drawHorizonAndCardinals3D(camBasis);
+      drawCorridorsLayer3D(camBasis);
 
       for (const star of stars) {
-        const p = projectStar(star);
+        const p = projectStar3D(star, camBasis);
         if (!p) {
           star._screen = null;
           continue;
@@ -1249,7 +1335,8 @@
           setObserverLocation(
             pos.coords.latitude,
             pos.coords.longitude,
-            `GPS (${pos.coords.latitude.toFixed(2)}°, ${pos.coords.longitude.toFixed(2)}°)`
+            `GPS (${pos.coords.latitude.toFixed(2)}°, ${pos.coords.longitude.toFixed(2)}°)`,
+            typeof pos.coords.altitude === "number" ? pos.coords.altitude : 120
           );
           gpsBtn.textContent = "GPS ✓";
           gpsBtn.classList.add("active");
@@ -1298,7 +1385,7 @@
       infoCardBody.innerHTML = `
         <strong>${star.name}</strong><br/>
         Catalog ID: <code>${star.id}</code><br/>
-        RA / Dec: ${star.raHours.toFixed(2)}h / ${star.decDeg.toFixed(2)}°<br/>
+        3D ENU: (${star.enu.x.toFixed(2)}, ${star.enu.y.toFixed(2)}, ${star.enu.z.toFixed(2)})<br/>
         Az / Alt: ${star.az.toFixed(1)}° / ${star.alt.toFixed(1)}° ${star.alt < 0 ? "(Below horizon)" : ""}
         ${star.isWish ? `<hr style="margin:6px 0;opacity:.25"/><em>"${star.wish}"</em><br/><small>— ${star.sender}</small>` : ""}
       `;
@@ -1313,8 +1400,8 @@
         <strong>🛫 ${cor.name}</strong><br/>
         Nearest Hub: <code>${cor.airportCode}</code> — ${cor.airportName}<br/>
         Next Pass Time: <strong>~${cor.nextPassMin} min</strong><br/>
-        Track / Cruise: ${cor.bearingDeg}° • ${cor.altMeters.toLocaleString()} m (${cor.speedKts} kts)<br/>
-        Marker Az / Alt: ${cor.markerAz.toFixed(1)}° / ${cor.markerAlt.toFixed(1)}°
+        3D Alt / Range: ${Math.round(cor.markerAltM).toLocaleString()} m • ${cor.markerDistKm.toFixed(1)} km<br/>
+        Az / Alt: ${cor.markerAz.toFixed(1)}° / ${cor.markerAlt.toFixed(1)}°
       `;
     }
 
