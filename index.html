@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Christmas Sky View — Independent 3D Space</title>
+  <title>Christmas Sky View — v21</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -204,7 +204,7 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading 3D sky... • v20</div>
+    <div class="badge" id="statusBadge">Loading 3D sky... • v21</div>
     <div class="hud-group">
       <button id="overheadNowBtn" type="button" class="overhead-btn">✈️ Overhead Now</button>
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
@@ -252,7 +252,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const BUILD_VERSION = "v20";
+    const BUILD_VERSION = "v21";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
     const TAP_HIT_RADIUS = 44;
     const EARTH_RADIUS_M = 6371000;
@@ -287,13 +287,15 @@
     // Target moment: Dec 25, 2026 12:00:00 CET (UTC+1 => 11:00:00 UTC)
     const CHRISTMAS_TARGET_UTC_MS = Date.UTC(2026, 11, 25, 11, 0, 0);
 
-    // Observer's fixed world anchor (independent of phone movement)
+    // Fixed world anchor
     let useChristmasTarget = true;
     let observerLat = 7.295582;
     let observerLon = 80.449783;
     let observerAltM = 420;
     let locLabel = "7.2956°, 80.4498°";
 
+    // When false ("All Sky"), stars on the opposite side of the Earth can also be viewed;
+    // aircraft always remain strictly above horizon (alt > 0°)
     let aboveSkyOnly = true;
 
     let leafletMap = null;
@@ -302,7 +304,7 @@
     let leafletAirportMarkers = [];
     let mapSpanDeg = 4.5;
 
-    // Camera gaze angles only (phone/drag moves the viewing window, never the stars or planes)
+    // Camera viewing window angles only
     let yaw = 85;
     let pitch = 45;
     let targetYaw = 85;
@@ -315,7 +317,6 @@
     let usingAbsoluteSensor = false;
     let compassYaw = null;
     let compassPitch = null;
-    let lastMotionTime = null;
 
     let dragging = false;
     let movedDuringDrag = false;
@@ -479,29 +480,39 @@
       };
     }
 
-    // Camera basis represents only the observer's viewing window (gaze direction)
+    // Twist-free camera basis:
+    // 1. Start with horizontal look vector at az = yawDeg (alt = 0)
+    // 2. Compute horizontal right vector (az + 90°)
+    // 3. Rotate look vector upward by pitchDeg around right axis using Rodrigues formula
     function getCameraBasis3D(yawDeg, pitchDeg) {
-      const forward = azAltToEnuUnit(yawDeg, pitchDeg);
-      let rx = forward.y;
-      let ry = -forward.x;
-      let rz = 0;
-      const rLen = Math.hypot(rx, ry, rz);
-      if (rLen < 1e-6) {
-        rx = 1;
-        ry = 0;
-      } else {
-        rx /= rLen;
-        ry /= rLen;
-      }
-      const ux = ry * forward.z - rz * forward.y;
-      const uy = rz * forward.x - rx * forward.z;
-      const uz = rx * forward.y - ry * forward.x;
+      const az = deg2rad(yawDeg);
+      const p = deg2rad(pitchDeg);
 
-      return {
-        forward,
-        right: { x: rx, y: ry, z: rz },
-        up: { x: ux, y: uy, z: uz }
+      const hFwd = { x: Math.sin(az), y: Math.cos(az), z: 0 };
+      const right = { x: Math.cos(az), y: -Math.sin(az), z: 0 };
+
+      const cosP = Math.cos(p);
+      const sinP = Math.sin(p);
+      // Since hFwd is perpendicular to right (hFwd · right = 0):
+      // v_rot = hFwd * cosP + (right × hFwd) * sinP
+      const rxH = right.y * hFwd.z - right.z * hFwd.y;
+      const ryH = right.z * hFwd.x - right.x * hFwd.z;
+      const rzH = right.x * hFwd.y - right.y * hFwd.x;
+
+      const forward = {
+        x: hFwd.x * cosP + rxH * sinP,
+        y: hFwd.y * cosP + ryH * sinP,
+        z: hFwd.z * cosP + rzH * sinP
       };
+
+      // True camera up = right × forward (no twist when pitching up/down)
+      const up = {
+        x: right.y * forward.z - right.z * forward.y,
+        y: right.z * forward.x - right.x * forward.z,
+        z: right.x * forward.y - right.y * forward.x
+      };
+
+      return { forward, right, up };
     }
 
     function projectEnuUnit3D(uVec, camBasis) {
@@ -530,8 +541,8 @@
       return mod360(gmst);
     }
 
-    // Independent celestial ENU coordinates (depends only on astronomy & observer ground position)
-    function raDecToEnu3D(raHours, decDeg, latDeg, lonDeg, utcMs) {
+    // Sphere 1: Celestial Sphere (independent of aircraft layer)
+    function raDecToCelestialEnu(raHours, decDeg, latDeg, lonDeg, utcMs) {
       const gmstDeg = getGMSTDeg(utcMs);
       const lstDeg = mod360(gmstDeg + lonDeg);
       const raDeg = raHours * 15;
@@ -583,9 +594,8 @@
       return { lat: rad2deg(lat2), lon: ((rad2deg(lon2) + 540) % 360) - 180 };
     }
 
-    // Pure 3D ENU calculation from fixed observer ground point to aircraft 3D point
-    // No artificial angle clamping or camera coupling
-    function geoToEnu3D(obsLat, obsLon, obsAltM, tgtLat, tgtLon, tgtAltM) {
+    // Sphere 2 / Flight Layer: 3D ENU calculation for aircraft above horizon (alt > 0°)
+    function geoToFlightEnu(obsLat, obsLon, obsAltM, tgtLat, tgtLon, tgtAltM) {
       const lat0 = deg2rad(obsLat);
       const dLat = deg2rad(tgtLat - obsLat);
       const dLon = deg2rad(tgtLon - obsLon);
@@ -596,19 +606,24 @@
       const earthDropM = (groundDistM * groundDistM) / (2 * EARTH_RADIUS_M);
       const zUpM = (tgtAltM - obsAltM) - earthDropM;
 
-      const slantRangeM = Math.max(1, Math.hypot(xEastM, yNorthM, zUpM));
       const az = mod360(rad2deg(Math.atan2(xEastM, yNorthM)));
       const alt = rad2deg(Math.atan2(zUpM, Math.max(1, groundDistM)));
+      const aboveHorizon = alt > 0;
+
+      const slantRangeM = Math.max(1, Math.hypot(xEastM, yNorthM, Math.max(0, zUpM)));
 
       return {
         xEastM,
         yNorthM,
         zUpM,
-        enu: {
-          x: xEastM / slantRangeM,
-          y: yNorthM / slantRangeM,
-          z: zUpM / slantRangeM
-        },
+        aboveHorizon,
+        enu: aboveHorizon
+          ? {
+              x: xEastM / slantRangeM,
+              y: yNorthM / slantRangeM,
+              z: zUpM / slantRangeM
+            }
+          : null,
         az,
         alt,
         distKm: groundDistM / 1000
@@ -663,7 +678,7 @@
         for (let d = -65; d <= 65; d += 6.5) {
           const ptGeo = pointAlongBearing(anchorLat, anchorLon, sp.bearingDeg, d);
           const altM = computePathAltitudeM(sp, d);
-          const pos = geoToEnu3D(
+          const pos = geoToFlightEnu(
             observerLat,
             observerLon,
             observerAltM,
@@ -674,6 +689,7 @@
           samplePoints.push({
             distKm: d,
             altM,
+            aboveHorizon: pos.aboveHorizon,
             enu: pos.enu,
             az: pos.az,
             alt: pos.alt
@@ -703,7 +719,7 @@
 
         const ptGeo = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, alongKm);
         const altM = computePathAltitudeM(cor, alongKm);
-        const pos = geoToEnu3D(
+        const pos = geoToFlightEnu(
           observerLat,
           observerLon,
           observerAltM,
@@ -711,6 +727,7 @@
           ptGeo.lon,
           altM
         );
+        cor.aboveHorizon = pos.aboveHorizon;
         cor.markerEnu = pos.enu;
         cor.markerAz = pos.az;
         cor.markerAlt = pos.alt;
@@ -729,7 +746,6 @@
       overheadCueOffsetSec += deltaProgress * primaryCor.cycleSec;
       overheadCueActiveUntil = performance.now() + 8000;
 
-      // Aim the camera gaze upward along the track overhead without moving world coordinates
       targetYaw = primaryCor.bearingDeg;
       targetPitch = 55;
       if (!sensorEnabled) {
@@ -874,7 +890,7 @@
     function updateStarPositions() {
       const utcMs = getActiveUtcMs();
       for (const s of stars) {
-        const res = raDecToEnu3D(s.raHours, s.decDeg, observerLat, observerLon, utcMs);
+        const res = raDecToCelestialEnu(s.raHours, s.decDeg, observerLat, observerLon, utcMs);
         s.az = res.az;
         s.alt = res.alt;
         s.enu = res.enu;
@@ -898,14 +914,12 @@
       updateStarPositions();
     }
 
-    // Update camera gaze direction from sensor or drag without altering world coordinates
     function updateCameraGaze(dtSec) {
       if (sensorEnabled && !dragging && compassYaw !== null) {
         targetYaw = compassYaw;
         if (compassPitch !== null) {
           targetPitch = Math.max(-15, Math.min(85, compassPitch));
         }
-        // Tight tracking so moving the phone feels like panning a window over fixed sky objects
         const factor = 1 - Math.exp(-24 * dtSec);
         const deltaYaw = normalizeAngle(targetYaw - yaw);
         yaw = mod360(yaw + deltaYaw * factor);
@@ -990,7 +1004,8 @@
       ctx.restore();
     }
 
-    function drawCorridorsLayer3D(camBasis) {
+    // Flight Layer renderer: strictly renders only points above the horizon (alt > 0°)
+    function drawFlightLayer3D(camBasis) {
       if (!corridorsEnabled || !activeCorridors.length) return;
 
       ctx.save();
@@ -1003,7 +1018,7 @@
         let penDown = false;
         ctx.beginPath();
         for (const sp of cor.samplePoints) {
-          if (sp.alt < 0) {
+          if (!sp.aboveHorizon || !sp.enu) {
             penDown = false;
             continue;
           }
@@ -1022,7 +1037,7 @@
         ctx.stroke();
         ctx.setLineDash([]);
 
-        if (cor.markerAlt >= 0 && cor.markerEnu) {
+        if (cor.aboveHorizon && cor.markerEnu) {
           const mPt = projectEnuUnit3D(cor.markerEnu, camBasis);
           if (mPt) {
             cor._screen = { x: mPt.x, y: mPt.y, radius: 10 };
@@ -1147,8 +1162,8 @@
       ctx.fillRect(0, 0, w, h);
 
       drawHorizonAndCardinals3D(camBasis);
-      drawCorridorsLayer3D(camBasis);
 
+      // Layer 1: Celestial Sphere (stars)
       for (const star of stars) {
         const p = projectStar3D(star, camBasis);
         if (!p) {
@@ -1209,6 +1224,9 @@
           ctx.fillText(star.name, p.x + 8, p.y + 4);
         }
       }
+
+      // Layer 2: Flight Layer (above-horizon aircraft & track only)
+      drawFlightLayer3D(camBasis);
 
       drawTapPulse(now);
       drawMessageFlight(now);
@@ -1370,8 +1388,8 @@
       infoCardBody.innerHTML = `
         <strong>${star.name}</strong><br/>
         Catalog ID: <code>${star.id}</code><br/>
-        3D ENU: (${star.enu.x.toFixed(2)}, ${star.enu.y.toFixed(2)}, ${star.enu.z.toFixed(2)})<br/>
-        Az / Alt: ${star.az.toFixed(1)}° / ${star.alt.toFixed(1)}° ${star.alt < 0 ? "(Below horizon)" : ""}
+        Celestial ENU: (${star.enu.x.toFixed(2)}, ${star.enu.y.toFixed(2)}, ${star.enu.z.toFixed(2)})<br/>
+        Az / Alt: ${star.az.toFixed(1)}° / ${star.alt.toFixed(1)}° ${star.alt < 0 ? "(Opposite sky)" : ""}
         ${star.isWish ? `<hr style="margin:6px 0;opacity:.25"/><em>"${star.wish}"</em><br/><small>— ${star.sender}</small>` : ""}
       `;
     }
@@ -1384,7 +1402,7 @@
       infoCardBody.innerHTML = `
         <strong>✈️ ${cor.name}</strong><br/>
         Origin: <code>${observerLat.toFixed(6)}°, ${observerLon.toFixed(6)}°</code><br/>
-        Track Offset: <strong>${cor.alongKm.toFixed(1)} km</strong> • 3D Alt: ${Math.round(cor.markerAltM).toLocaleString()} m<br/>
+        Track Offset: <strong>${cor.alongKm.toFixed(1)} km</strong> • Alt: ${Math.round(cor.markerAltM).toLocaleString()} m<br/>
         Az / Alt: ${cor.markerAz.toFixed(1)}° / ${cor.markerAlt.toFixed(1)}°
       `;
     }
@@ -1482,7 +1500,8 @@
         gotSensorSample = true;
         compassYaw = mod360(360 - ev.alpha);
         if (typeof ev.beta === "number") {
-          compassPitch = Math.max(-15, Math.min(85, 90 - Math.abs(ev.beta - 90)));
+          // Flat (~0°) -> -15°, upright (~90°) -> 0°, tilted up (>90°) -> rises smoothly
+          compassPitch = Math.max(-15, Math.min(85, ev.beta - 90));
         }
       }
     }
@@ -1494,7 +1513,6 @@
       gotSensorSample = false;
       compassYaw = null;
       compassPitch = null;
-      lastMotionTime = null;
       usingAbsoluteSensor = false;
       sensorEnabled = true;
 
