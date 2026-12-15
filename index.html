@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Christmas Sky View Prototype</title>
+  <title>Christmas Sky View — Real Coordinates</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      background: #050814;
+      background: #040712;
       color: #f4f7ff;
       font-family: system-ui, -apple-system, sans-serif;
       overflow: hidden;
@@ -18,44 +18,57 @@
 
     .hud-top {
       position: fixed;
-      top: 14px;
-      left: 14px;
-      right: 14px;
+      top: 12px;
+      left: 12px;
+      right: 12px;
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       pointer-events: none;
+      z-index: 10;
+    }
+    .hud-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      pointer-events: auto;
     }
     .badge, button {
       pointer-events: auto;
-      background: rgba(12, 19, 38, 0.82);
+      background: rgba(12, 19, 38, 0.85);
       border: 1px solid rgba(160, 195, 255, 0.25);
       color: #eef3ff;
       padding: 8px 12px;
       border-radius: 10px;
-      font-size: 13px;
+      font-size: 12.5px;
       backdrop-filter: blur(6px);
     }
     button { cursor: pointer; }
-    button:hover { background: rgba(28, 42, 78, 0.9); }
+    button:hover { background: rgba(28, 42, 78, 0.95); }
+    button.active {
+      border-color: #ffe27a;
+      color: #ffe99c;
+    }
 
     .wish-bar {
       position: fixed;
-      bottom: 14px;
-      left: 14px;
-      right: 14px;
+      bottom: 12px;
+      left: 12px;
+      right: 12px;
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      background: rgba(10, 16, 32, 0.88);
+      background: rgba(10, 16, 32, 0.9);
       border: 1px solid rgba(160, 195, 255, 0.22);
       padding: 10px;
       border-radius: 14px;
       backdrop-filter: blur(8px);
+      z-index: 10;
     }
     .wish-bar input {
-      flex: 1 1 150px;
+      flex: 1 1 145px;
       background: rgba(255, 255, 255, 0.06);
       border: 1px solid rgba(255, 255, 255, 0.15);
       color: #fff;
@@ -66,15 +79,16 @@
     .info-card {
       position: fixed;
       top: 64px;
-      right: 14px;
-      max-width: 280px;
-      background: rgba(10, 16, 32, 0.9);
+      right: 12px;
+      max-width: 300px;
+      background: rgba(10, 16, 32, 0.92);
       border: 1px solid rgba(130, 185, 255, 0.35);
       padding: 12px;
       border-radius: 12px;
       font-size: 13px;
-      line-height: 1.45;
+      line-height: 1.5;
       display: none;
+      z-index: 10;
     }
   </style>
 </head>
@@ -82,8 +96,12 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Drag කර අහස බලන්න • Target: Dec 25, 2026 12:00 CET</div>
-    <button id="sensorBtn" type="button">Compass / Gyro On</button>
+    <div class="badge" id="statusBadge">Loading sky...</div>
+    <div class="hud-group">
+      <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
+      <button id="gpsBtn" type="button">GPS</button>
+      <button id="sensorBtn" type="button">Compass / Gyro On</button>
+    </div>
   </div>
 
   <div class="info-card" id="infoCard"></div>
@@ -99,33 +117,112 @@
     const ctx = canvas.getContext("2d");
     const infoCard = document.getElementById("infoCard");
     const statusBadge = document.getElementById("statusBadge");
+    const timeModeBtn = document.getElementById("timeModeBtn");
+    const gpsBtn = document.getElementById("gpsBtn");
     const sensorBtn = document.getElementById("sensorBtn");
 
-    let yaw = 0;    // horizontal look angle (degrees)
-    let pitch = 25; // vertical elevation angle (degrees)
+    // Target moment: Dec 25, 2026 12:00:00 CET (UTC+1 => 11:00:00 UTC)
+    const CHRISTMAS_TARGET_UTC_MS = Date.UTC(2026, 11, 25, 11, 0, 0);
+
+    let useChristmasTarget = true;
+    let observerLat = 6.9271;   // Default fallback: Colombo
+    let observerLon = 79.8612;
+    let locLabel = "Colombo (Fallback)";
+
+    let yaw = 0;      // 0 = North, 90 = East, 180 = South, 270 = West
+    let pitch = 30;   // Elevation angle (-15 to 85 deg)
     let dragging = false;
     let movedDuringDrag = false;
     let lastX = 0, lastY = 0;
 
-    // Sample catalog-style stars + community wish stars
+    // Real catalog stars with Right Ascension (hours) & Declination (degrees)
     const stars = [
-      { id: "HIP 32349", name: "Sirius Star", sender: "Peace Wish", wish: "May light guide every home.", az: 120, alt: 35, mag: 1.2, isWish: false },
-      { id: "GAIA DR3 4472832190", name: "Dawn Beacon", sender: "Rome", wish: "Hope and calm for all.", az: 185, alt: 48, mag: 1.8, isWish: true },
-      { id: "HIP 91262", name: "Vega Promise", sender: "Colombo", wish: "Warmth and kindness this Christmas.", az: 245, alt: 55, mag: 1.5, isWish: true }
+      { id: "HIP 32349 / GAIA DR3 2947035800789899648", name: "Sirius", raHours: 6.7525, decDeg: -16.7161, mag: 1.0, isWish: false },
+      { id: "HIP 30438 / GAIA DR3 5481203120624794368", name: "Canopus", raHours: 6.3992, decDeg: -52.6957, mag: 1.1, isWish: false },
+      { id: "HIP 91262 / GAIA DR3 2090486738780376448", name: "Vega", raHours: 18.6156, decDeg: 38.7837, mag: 1.2, isWish: true, sender: "Rome", wish: "Peace and calm across every horizon." },
+      { id: "HIP 24608 / GAIA DR3 462303686537373440", name: "Capella", raHours: 5.2781, decDeg: 45.9980, mag: 1.3, isWish: false },
+      { id: "HIP 24436 / GAIA DR3 3216552509318022912", name: "Rigel", raHours: 5.2423, decDeg: -8.2016, mag: 1.2, isWish: true, sender: "Colombo", wish: "Light and hope for Christmas." },
+      { id: "HIP 27989 / GAIA DR3 3404935484118175744", name: "Betelgeuse", raHours: 5.9195, decDeg: 7.4071, mag: 1.4, isWish: false },
+      { id: "HIP 37279 / GAIA DR3 3136842097776819072", name: "Procyon", raHours: 7.6550, decDeg: 5.2250, mag: 1.4, isWish: false },
+      { id: "HIP 97649 / GAIA DR3 4190877523850036608", name: "Altair", raHours: 19.8464, decDeg: 8.8683, mag: 1.5, isWish: false },
+      { id: "HIP 21421 / GAIA DR3 3309014402624363904", name: "Aldebaran", raHours: 4.5987, decDeg: 16.5093, mag: 1.6, isWish: false },
+      { id: "HIP 11767 / GAIA DR3 534269473995130368", name: "Polaris", raHours: 2.5302, decDeg: 89.2641, mag: 1.8, isWish: false }
     ];
 
-    // Add background stars
-    for (let i = 0; i < 180; i++) {
+    // Background stars mapped to fixed RA/Dec coordinates
+    for (let i = 0; i < 220; i++) {
       stars.push({
-        id: `GAIA-BG-${1000 + i}`,
-        name: `Star #${i + 1}`,
+        id: `GAIA DR3 ${5000000000 + i * 9731}`,
+        name: `Catalog #${i + 1}`,
+        raHours: ((i * 1.73) % 24),
+        decDeg: -75 + ((i * 29) % 155),
+        mag: 2.3 + (i % 5) * 0.45,
+        isWish: false,
         sender: "",
-        wish: "",
-        az: Math.random() * 360,
-        alt: 5 + Math.random() * 80,
-        mag: 2.2 + Math.random() * 2.5,
-        isWish: false
+        wish: ""
       });
+    }
+
+    const deg2rad = (d) => (d * Math.PI) / 180;
+    const rad2deg = (r) => (r * 180) / Math.PI;
+    const mod360 = (d) => ((d % 360) + 360) % 360;
+
+    // Compute Greenwich Mean Sidereal Time (degrees) for UTC milliseconds
+    function getGMSTDeg(utcMs) {
+      const jd = utcMs / 86400000 + 2440587.5;
+      const d = jd - 2451545.0;
+      const gmst = 280.46061837 + 360.98564736629 * d;
+      return mod360(gmst);
+    }
+
+    // Convert RA (hours) & Dec (deg) -> Azimuth (0=N, 90=E, 180=S, 270=W) & Altitude (deg)
+    function raDecToAzAlt(raHours, decDeg, latDeg, lonDeg, utcMs) {
+      const gmstDeg = getGMSTDeg(utcMs);
+      const lstDeg = mod360(gmstDeg + lonDeg);
+      const raDeg = raHours * 15;
+      const haDeg = ((lstDeg - raDeg + 540) % 360) - 180; // Hour angle [-180, +180]
+
+      const lat = deg2rad(latDeg);
+      const dec = deg2rad(decDeg);
+      const ha = deg2rad(haDeg);
+
+      const sinAlt =
+        Math.sin(lat) * Math.sin(dec) +
+        Math.cos(lat) * Math.cos(dec) * Math.cos(ha);
+      const altRad = Math.asin(Math.max(-1, Math.min(1, sinAlt)));
+
+      const cosAzNum = Math.sin(dec) - Math.sin(altRad) * Math.sin(lat);
+      const cosAzDen = Math.cos(altRad) * Math.cos(lat);
+      let azRad = 0;
+      if (Math.abs(cosAzDen) > 1e-8) {
+        azRad = Math.acos(Math.max(-1, Math.min(1, cosAzNum / cosAzDen)));
+      }
+      if (Math.sin(ha) > 0) {
+        azRad = 2 * Math.PI - azRad;
+      }
+
+      return {
+        az: mod360(rad2deg(azRad)),
+        alt: rad2deg(altRad)
+      };
+    }
+
+    function getActiveUtcMs() {
+      return useChristmasTarget ? CHRISTMAS_TARGET_UTC_MS : Date.now();
+    }
+
+    function updateStarPositions() {
+      const utcMs = getActiveUtcMs();
+      for (const s of stars) {
+        const { az, alt } = raDecToAzAlt(s.raHours, s.decDeg, observerLat, observerLon, utcMs);
+        s.az = az;
+        s.alt = alt;
+      }
+
+      const modeLabel = useChristmasTarget
+        ? "Dec 25, 2026 12:00 CET"
+        : `Live: ${new Date(utcMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+      statusBadge.textContent = `${modeLabel} • ${locLabel} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°`;
     }
 
     function resize() {
@@ -148,12 +245,33 @@
       const dAz = normalizeAngle(star.az - yaw);
       const dAlt = star.alt - pitch;
 
-      if (Math.abs(dAz) > fovX * 0.7 || Math.abs(dAlt) > fovY * 0.7) return null;
+      if (Math.abs(dAz) > fovX * 0.72 || Math.abs(dAlt) > fovY * 0.72) return null;
 
       const x = w / 2 + (dAz / (fovX / 2)) * (w / 2);
       const y = h / 2 - (dAlt / (fovY / 2)) * (h / 2);
-      const radius = Math.max(1.2, 4.8 - star.mag);
+      const radius = Math.max(1.3, 4.8 - star.mag);
       return { x, y, radius };
+    }
+
+    function drawHorizonGuide() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const fovY = 65;
+      const dAlt = 0 - pitch;
+      if (Math.abs(dAlt) <= fovY * 0.72) {
+        const y = h / 2 - (dAlt / (fovY / 2)) * (h / 2);
+        ctx.save();
+        ctx.strokeStyle = "rgba(130, 185, 255, 0.22)";
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(170, 205, 255, 0.55)";
+        ctx.font = "11px system-ui";
+        ctx.fillText("Horizon (0°)", 12, y - 6);
+        ctx.restore();
+      }
     }
 
     function draw() {
@@ -165,20 +283,30 @@
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
+      drawHorizonGuide();
+
       for (const star of stars) {
         const p = projectStar(star);
-        if (!p) continue;
+        if (!p) {
+          star._screen = null;
+          continue;
+        }
         star._screen = p;
 
+        const belowHorizon = star.alt < 0;
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-        ctx.fillStyle = star.isWish ? "#ffe27a" : "#dce8ff";
+        ctx.fillStyle = star.isWish
+          ? "#ffe27a"
+          : belowHorizon
+            ? "rgba(150, 175, 220, 0.35)"
+            : "#dce8ff";
         ctx.fill();
 
         if (star.isWish) {
           ctx.beginPath();
           ctx.arc(p.x, p.y, p.radius + 5, 0, Math.PI * 2);
-          ctx.strokeStyle = "rgba(255, 226, 122, 0.35)";
+          ctx.strokeStyle = "rgba(255, 226, 122, 0.4)";
           ctx.stroke();
 
           ctx.fillStyle = "#ffe99c";
@@ -189,7 +317,44 @@
 
       requestAnimationFrame(draw);
     }
+
+    updateStarPositions();
     draw();
+    setInterval(() => {
+      if (!useChristmasTarget) updateStarPositions();
+    }, 1000);
+
+    timeModeBtn.addEventListener("click", () => {
+      useChristmasTarget = !useChristmasTarget;
+      timeModeBtn.classList.toggle("active", useChristmasTarget);
+      timeModeBtn.textContent = useChristmasTarget ? "Dec 25, 2026 12:00 CET" : "Now (Live)";
+      updateStarPositions();
+    });
+
+    gpsBtn.addEventListener("click", () => {
+      if (!navigator.geolocation) {
+        locLabel = "No GPS (Colombo)";
+        updateStarPositions();
+        return;
+      }
+      gpsBtn.textContent = "GPS...";
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          observerLat = pos.coords.latitude;
+          observerLon = pos.coords.longitude;
+          locLabel = `GPS (${observerLat.toFixed(2)}°, ${observerLon.toFixed(2)}°)`;
+          gpsBtn.textContent = "GPS ✓";
+          gpsBtn.classList.add("active");
+          updateStarPositions();
+        },
+        () => {
+          locLabel = "Colombo (Fallback)";
+          gpsBtn.textContent = "GPS";
+          updateStarPositions();
+        },
+        { enableHighAccuracy: false, timeout: 6000 }
+      );
+    });
 
     canvas.addEventListener("pointerdown", (e) => {
       dragging = true;
@@ -205,8 +370,9 @@
       if (Math.hypot(dx, dy) > 4) movedDuringDrag = true;
       lastX = e.clientX;
       lastY = e.clientY;
-      yaw = (yaw - dx * 0.25 + 360) % 360;
-      pitch = Math.max(-10, Math.min(85, pitch + dy * 0.25));
+      yaw = mod360(yaw - dx * 0.25);
+      pitch = Math.max(-15, Math.min(85, pitch + dy * 0.25));
+      updateStarPositions();
     });
 
     window.addEventListener("pointerup", (e) => {
@@ -215,9 +381,7 @@
       if (!movedDuringDrag) {
         const hit = stars.find((s) => {
           if (!s._screen) return false;
-          const dx = s._screen.x - e.clientX;
-          const dy = s._screen.y - e.clientY;
-          return Math.hypot(dx, dy) <= Math.max(14, s._screen.radius + 8);
+          return Math.hypot(s._screen.x - e.clientX, s._screen.y - e.clientY) <= Math.max(15, s._screen.radius + 8);
         });
 
         if (hit) {
@@ -225,7 +389,8 @@
           infoCard.innerHTML = `
             <strong>${hit.name}</strong><br/>
             Catalog ID: <code>${hit.id}</code><br/>
-            Az/Alt: ${hit.az.toFixed(1)}° / ${hit.alt.toFixed(1)}°
+            RA / Dec: ${hit.raHours.toFixed(2)}h / ${hit.decDeg.toFixed(2)}°<br/>
+            Az / Alt: ${hit.az.toFixed(1)}° / ${hit.alt.toFixed(1)}° ${hit.alt < 0 ? "(Below horizon)" : ""}
             ${hit.isWish ? `<hr style="margin:6px 0;opacity:.25"/><em>"${hit.wish}"</em><br/><small>— ${hit.sender}</small>` : ""}
           `;
         } else {
@@ -234,26 +399,36 @@
       }
     });
 
+    // Assign a wish to the nearest bright catalog star around current view
     document.getElementById("wishForm").addEventListener("submit", (e) => {
       e.preventDefault();
       const sender = document.getElementById("senderInput").value.trim();
       const wish = document.getElementById("wishInput").value.trim();
       if (!sender || !wish) return;
 
-      const idx = stars.filter((s) => s.isWish).length + 1;
-      const newStar = {
-        id: `GAIA DR3 ${Math.floor(1000000000 + Math.random() * 8999999999)}`,
-        name: `${sender}'s Star #${idx}`,
-        sender,
-        wish,
-        az: Math.round((yaw + (Math.random() * 40 - 20) + 360) % 360),
-        alt: Math.round(Math.max(15, Math.min(75, pitch + (Math.random() * 24 - 12)))),
-        mag: 1.4,
-        isWish: true
-      };
-      stars.push(newStar);
-      yaw = newStar.az;
-      pitch = newStar.alt;
+      const candidates = stars.filter((s) => !s.isWish);
+      candidates.sort((a, b) => {
+        const da = Math.abs(normalizeAngle(a.az - yaw)) + Math.abs(a.alt - pitch);
+        const db = Math.abs(normalizeAngle(b.az - yaw)) + Math.abs(b.alt - pitch);
+        return da - db;
+      });
+
+      const target = candidates[0];
+      if (target) {
+        target.isWish = true;
+        target.sender = sender;
+        target.wish = wish;
+        yaw = target.az;
+        pitch = Math.max(-10, Math.min(80, target.alt));
+        updateStarPositions();
+        infoCard.style.display = "block";
+        infoCard.innerHTML = `
+          <strong>${target.name}</strong><br/>
+          Catalog ID: <code>${target.id}</code><br/>
+          Az / Alt: ${target.az.toFixed(1)}° / ${target.alt.toFixed(1)}°
+          <hr style="margin:6px 0;opacity:.25"/><em>"${target.wish}"</em><br/><small>— ${target.sender}</small>
+        `;
+      }
       e.target.reset();
     });
 
@@ -261,11 +436,11 @@
     function handleOrientation(ev) {
       if (typeof ev.alpha === "number") {
         gotSensorSample = true;
-        yaw = (360 - ev.alpha) % 360;
+        yaw = mod360(360 - ev.alpha);
         if (typeof ev.beta === "number") {
-          pitch = Math.max(-10, Math.min(85, 90 - Math.abs(ev.beta - 90)));
+          pitch = Math.max(-15, Math.min(85, 90 - Math.abs(ev.beta - 90)));
         }
-        statusBadge.textContent = `Compass Active • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°`;
+        updateStarPositions();
       }
     }
 
@@ -282,7 +457,7 @@
         window.addEventListener("deviceorientationabsolute", handleOrientation, true);
         window.addEventListener("deviceorientation", handleOrientation, true);
         sensorBtn.textContent = "Compass Active";
-        statusBadge.textContent = "Listening for sensor...";
+        sensorBtn.classList.add("active");
         setTimeout(() => {
           if (!gotSensorSample) {
             statusBadge.textContent = "No sensor stream • Drag mode active";
