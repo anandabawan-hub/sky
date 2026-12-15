@@ -112,7 +112,7 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading sky... • v6</div>
+    <div class="badge" id="statusBadge">Loading sky... • v7</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
       <button id="gpsBtn" type="button">GPS</button>
@@ -132,7 +132,7 @@
   </form>
 
   <script>
-    const BUILD_VERSION = "v6";
+    const BUILD_VERSION = "v7";
 
     const canvas = document.getElementById("skyCanvas");
     const ctx = canvas.getContext("2d");
@@ -152,16 +152,20 @@
     let observerLon = 79.8612;
     let locLabel = "Colombo (Fallback)";
 
+    // Rendered angles vs fused target angles
     let yaw = 0;
     let pitch = 30;
     let targetYaw = 0;
     let targetPitch = 30;
 
-    let filteredYaw = null;
-    let filteredPitch = null;
-    let anchorYaw = null;
-    let anchorPitch = null;
+    // Sensor fusion state (Gyro + Compass/Gravity)
+    let sensorEnabled = false;
     let usingAbsoluteSensor = false;
+    let compassYaw = null;
+    let compassPitch = null;
+    let fusedYaw = null;
+    let fusedPitch = null;
+    let lastMotionTime = null;
 
     let dragging = false;
     let movedDuringDrag = false;
@@ -268,8 +272,38 @@
       updateStatusBadge();
     }
 
+    function updateSensorFusion(dtSec) {
+      if (!sensorEnabled || dragging || compassYaw === null) return;
+
+      if (fusedYaw === null) {
+        fusedYaw = compassYaw;
+        fusedPitch = compassPitch !== null ? compassPitch : targetPitch;
+      } else {
+        // Gentle complementary blend toward compass/gravity reference to prevent drift & jitter
+        const blend = 1 - Math.exp(-3.2 * dtSec);
+        const diffYaw = normalizeAngle(compassYaw - fusedYaw);
+        if (Math.abs(diffYaw) > 0.25) {
+          fusedYaw = mod360(fusedYaw + diffYaw * blend);
+        }
+
+        if (compassPitch !== null) {
+          const diffPitch = compassPitch - fusedPitch;
+          if (Math.abs(diffPitch) > 0.25) {
+            fusedPitch += diffPitch * blend;
+          }
+        }
+      }
+
+      if (Math.abs(normalizeAngle(fusedYaw - targetYaw)) > 0.25) {
+        targetYaw = fusedYaw;
+      }
+      if (fusedPitch !== null && Math.abs(fusedPitch - targetPitch) > 0.25) {
+        targetPitch = Math.max(-15, Math.min(85, fusedPitch));
+      }
+    }
+
     function smoothAngles(dtSec) {
-      const factor = 1 - Math.exp(-9.5 * dtSec);
+      const factor = 1 - Math.exp(-10.5 * dtSec);
       const deltaYaw = normalizeAngle(targetYaw - yaw);
       if (Math.abs(deltaYaw) > 0.02) {
         yaw = mod360(yaw + deltaYaw * factor);
@@ -333,7 +367,9 @@
       const timeSec = now * 0.001;
       lastFrameTime = now;
 
+      updateSensorFusion(dtSec);
       smoothAngles(dtSec);
+
       if (now - lastHudUpdate > 140) {
         updateStatusBadge();
         lastHudUpdate = now;
@@ -362,7 +398,6 @@
         const twinkle = 0.82 + 0.18 * Math.sin(timeSec * star.twinkleSpeed + star.twinklePhase);
         const alpha = belowHorizon ? 0.32 * twinkle : Math.min(1, twinkle);
 
-        // Soft natural glow for brighter & wish stars
         if (star.isWish || star.mag <= 1.8) {
           const glowR = p.radius * (star.isWish ? 4.2 : 3.2);
           const glow = ctx.createRadialGradient(p.x, p.y, p.radius * 0.2, p.x, p.y, glowR);
@@ -470,6 +505,10 @@
       lastY = e.clientY;
       targetYaw = mod360(targetYaw - dx * 0.24);
       targetPitch = Math.max(-15, Math.min(85, targetPitch + dy * 0.24));
+      if (sensorEnabled) {
+        fusedYaw = targetYaw;
+        fusedPitch = targetPitch;
+      }
     });
 
     function showStarCard(star) {
@@ -529,14 +568,18 @@
         target.wish = wish;
         targetYaw = target.az;
         targetPitch = Math.max(-10, Math.min(80, target.alt));
+        if (sensorEnabled) {
+          fusedYaw = targetYaw;
+          fusedPitch = targetPitch;
+        }
         showStarCard(target);
       }
       e.target.reset();
     });
 
     let gotSensorSample = false;
+
     function handleOrientation(ev, isAbsolute) {
-      if (dragging) return;
       if (isAbsolute) {
         usingAbsoluteSensor = true;
       } else if (usingAbsoluteSensor) {
@@ -545,33 +588,32 @@
 
       if (typeof ev.alpha === "number") {
         gotSensorSample = true;
-        const rawYaw = mod360(360 - ev.alpha);
-        if (filteredYaw === null) {
-          filteredYaw = rawYaw;
-          anchorYaw = rawYaw;
-          targetYaw = rawYaw;
-        } else {
-          filteredYaw = mod360(filteredYaw + normalizeAngle(rawYaw - filteredYaw) * 0.34);
-          if (Math.abs(normalizeAngle(filteredYaw - anchorYaw)) >= 0.35) {
-            anchorYaw = filteredYaw;
-            targetYaw = filteredYaw;
-          }
-        }
-
+        compassYaw = mod360(360 - ev.alpha);
         if (typeof ev.beta === "number") {
-          const rawPitch = Math.max(-15, Math.min(85, 90 - Math.abs(ev.beta - 90)));
-          if (filteredPitch === null) {
-            filteredPitch = rawPitch;
-            anchorPitch = rawPitch;
-            targetPitch = rawPitch;
-          } else {
-            filteredPitch += (rawPitch - filteredPitch) * 0.34;
-            if (Math.abs(filteredPitch - anchorPitch) >= 0.35) {
-              anchorPitch = filteredPitch;
-              targetPitch = filteredPitch;
-            }
-          }
+          compassPitch = Math.max(-15, Math.min(85, 90 - Math.abs(ev.beta - 90)));
         }
+      }
+    }
+
+    function handleDeviceMotion(ev) {
+      if (!sensorEnabled || dragging || fusedYaw === null || !ev.rotationRate) return;
+      const now = performance.now();
+      if (lastMotionTime === null) {
+        lastMotionTime = now;
+        return;
+      }
+      const dt = Math.min(0.05, (now - lastMotionTime) / 1000);
+      lastMotionTime = now;
+
+      // Gyro rotationRate is in deg/sec; filter tiny zero-rate noise
+      const rotZ = typeof ev.rotationRate.alpha === "number" ? ev.rotationRate.alpha : 0;
+      const rotX = typeof ev.rotationRate.beta === "number" ? ev.rotationRate.beta : 0;
+
+      if (Math.abs(rotZ) > 0.6) {
+        fusedYaw = mod360(fusedYaw - rotZ * dt);
+      }
+      if (Math.abs(rotX) > 0.6) {
+        fusedPitch = Math.max(-15, Math.min(85, fusedPitch - rotX * dt));
       }
     }
 
@@ -580,25 +622,30 @@
 
     sensorBtn.addEventListener("click", async () => {
       gotSensorSample = false;
-      filteredYaw = null;
-      filteredPitch = null;
-      anchorYaw = null;
-      anchorPitch = null;
+      compassYaw = null;
+      compassPitch = null;
+      fusedYaw = null;
+      fusedPitch = null;
+      lastMotionTime = null;
       usingAbsoluteSensor = false;
+      sensorEnabled = true;
 
       window.removeEventListener("deviceorientationabsolute", onAbsOrientation, true);
       window.removeEventListener("deviceorientation", onRelOrientation, true);
+      window.removeEventListener("devicemotion", handleDeviceMotion, true);
 
       try {
         if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
           const res = await DeviceOrientationEvent.requestPermission();
           if (res !== "granted") {
+            sensorEnabled = false;
             statusBadge.textContent = `Permission denied • ${BUILD_VERSION}`;
             return;
           }
         }
         window.addEventListener("deviceorientationabsolute", onAbsOrientation, true);
         window.addEventListener("deviceorientation", onRelOrientation, true);
+        window.addEventListener("devicemotion", handleDeviceMotion, true);
         sensorBtn.textContent = "Compass Active";
         sensorBtn.classList.add("active");
         setTimeout(() => {
@@ -607,6 +654,7 @@
           }
         }, 1500);
       } catch {
+        sensorEnabled = false;
         statusBadge.textContent = `Drag mode active (Sensor unavailable) • ${BUILD_VERSION}`;
       }
     });
