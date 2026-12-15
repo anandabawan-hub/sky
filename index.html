@@ -55,18 +55,33 @@
       bottom: 10px;
       left: 10px;
       right: 10px;
-      display: flex;
-      flex-wrap: wrap;
+      display: none;
+      flex-direction: column;
       gap: 7px;
-      background: rgba(10, 16, 32, 0.92);
-      border: 1px solid rgba(160, 195, 255, 0.22);
-      padding: 9px;
+      background: rgba(10, 16, 32, 0.94);
+      border: 1px solid rgba(255, 226, 122, 0.36);
+      padding: 10px;
       border-radius: 13px;
       backdrop-filter: blur(8px);
       z-index: 10;
     }
+    .wish-bar.visible {
+      display: flex;
+    }
+    .wish-target-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: #ffe99c;
+    }
+    .wish-inputs-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
     .wish-bar input {
-      flex: 1 1 135px;
+      flex: 1 1 130px;
       background: rgba(255, 255, 255, 0.06);
       border: 1px solid rgba(255, 255, 255, 0.15);
       color: #fff;
@@ -74,6 +89,17 @@
       border-radius: 8px;
       font-size: 12.5px;
     }
+    .send-btn {
+      background: rgba(255, 214, 92, 0.18);
+      border-color: rgba(255, 226, 122, 0.55);
+      color: #fff2b8;
+      font-weight: 600;
+      padding: 7px 14px;
+    }
+    .send-btn:hover {
+      background: rgba(255, 214, 92, 0.3);
+    }
+
     .info-card {
       position: fixed;
       top: 104px;
@@ -110,7 +136,7 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading sky... • v11</div>
+    <div class="badge" id="statusBadge">Loading sky... • v12</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
       <button id="gpsBtn" type="button">GPS</button>
@@ -125,13 +151,19 @@
   </div>
 
   <form class="wish-bar" id="wishForm">
-    <input id="senderInput" type="text" placeholder="ඔබේ නම (උදා: Nimal)" required />
-    <input id="wishInput" type="text" placeholder="Christmas පණිවුඩය / Wish..." required />
-    <button type="submit">Assign Star</button>
+    <div class="wish-target-row">
+      <span id="selectedStarLabel">තෝරපු තරුව: -</span>
+      <span id="sendHint">තරුවට පණිවිඩය යවන්න</span>
+    </div>
+    <div class="wish-inputs-row">
+      <input id="senderInput" type="text" placeholder="ඔබේ නම (උදා: Nimal)" required />
+      <input id="wishInput" type="text" placeholder="Christmas පණිවුඩය / Wish..." required />
+      <button class="send-btn" type="submit">Send</button>
+    </div>
   </form>
 
   <script>
-    const BUILD_VERSION = "v11";
+    const BUILD_VERSION = "v12";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
 
     const canvas = document.getElementById("skyCanvas");
@@ -139,6 +171,8 @@
     const infoCard = document.getElementById("infoCard");
     const infoCardBody = document.getElementById("infoCardBody");
     const closeInfoBtn = document.getElementById("closeInfoBtn");
+    const wishForm = document.getElementById("wishForm");
+    const selectedStarLabel = document.getElementById("selectedStarLabel");
     const statusBadge = document.getElementById("statusBadge");
     const timeModeBtn = document.getElementById("timeModeBtn");
     const gpsBtn = document.getElementById("gpsBtn");
@@ -170,6 +204,9 @@
     let movedDuringDrag = false;
     let lastX = 0, lastY = 0;
     let selectedStarId = null;
+
+    // Animated message flight toward selected star
+    let flightAnim = null;
 
     const STAR_COLORS = [
       { r: 185, g: 215, b: 255 },
@@ -262,7 +299,7 @@
         }
         localStorage.setItem(WISH_STORAGE_KEY, JSON.stringify(map));
       } catch {
-        // Ignore storage quota or private mode errors
+        // Ignore storage errors
       }
     }
 
@@ -474,6 +511,64 @@
       ctx.restore();
     }
 
+    function drawMessageFlight(now) {
+      if (!flightAnim) return;
+      const elapsed = now - flightAnim.startTime;
+      const t = Math.min(1, elapsed / flightAnim.duration);
+      if (t >= 1) {
+        if (flightAnim.onComplete) flightAnim.onComplete();
+        flightAnim = null;
+        return;
+      }
+
+      const targetStar = stars.find((s) => s.id === flightAnim.starId);
+      const endPos = targetStar && targetStar._screen
+        ? { x: targetStar._screen.x, y: targetStar._screen.y }
+        : { x: window.innerWidth * 0.5, y: window.innerHeight * 0.35 };
+
+      const startX = window.innerWidth * 0.5;
+      const startY = window.innerHeight - 52;
+
+      // Slight arc toward the target star
+      const ease = 1 - Math.pow(1 - t, 2.4);
+      const arcLift = Math.sin(t * Math.PI) * 36;
+      const curX = startX + (endPos.x - startX) * ease;
+      const curY = startY + (endPos.y - startY) * ease - arcLift;
+
+      ctx.save();
+      // Soft glowing trail from bottom input toward star
+      const grad = ctx.createLinearGradient(startX, startY, curX, curY);
+      grad.addColorStop(0, "rgba(255, 226, 122, 0.05)");
+      grad.addColorStop(1, "rgba(255, 233, 156, 0.85)");
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(
+        (startX + endPos.x) * 0.5,
+        (startY + endPos.y) * 0.5 - arcLift,
+        curX,
+        curY
+      );
+      ctx.stroke();
+
+      // Glowing message orb arriving at the star
+      const orbGlow = ctx.createRadialGradient(curX, curY, 1, curX, curY, 16);
+      orbGlow.addColorStop(0, "rgba(255, 246, 196, 1)");
+      orbGlow.addColorStop(0.5, "rgba(255, 220, 105, 0.65)");
+      orbGlow.addColorStop(1, "rgba(255, 220, 105, 0)");
+      ctx.fillStyle = orbGlow;
+      ctx.beginPath();
+      ctx.arc(curX, curY, 16, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#fff8d6";
+      ctx.beginPath();
+      ctx.arc(curX, curY, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     let lastFrameTime = performance.now();
     let lastHudUpdate = 0;
 
@@ -541,9 +636,9 @@
 
         if (isSelected) {
           ctx.beginPath();
-          ctx.arc(p.x, p.y, p.radius + 8, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, p.radius + 9, 0, Math.PI * 2);
           ctx.strokeStyle = "#7cc4ff";
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = 1.6;
           ctx.stroke();
           ctx.lineWidth = 1;
         }
@@ -561,6 +656,7 @@
         }
       }
 
+      drawMessageFlight(now);
       requestAnimationFrame(draw);
     }
 
@@ -571,10 +667,14 @@
       if (!useChristmasTarget) updateStarPositions();
     }, 1000);
 
-    closeInfoBtn.addEventListener("click", () => {
+    function clearSelection() {
       selectedStarId = null;
       infoCard.style.display = "none";
-    });
+      wishForm.classList.remove("visible");
+      selectedStarLabel.textContent = "තෝරපු තරුව: -";
+    }
+
+    closeInfoBtn.addEventListener("click", clearSelection);
 
     resetWishesBtn.addEventListener("click", () => {
       try {
@@ -646,6 +746,8 @@
 
     function showStarCard(star) {
       selectedStarId = star.id;
+      selectedStarLabel.textContent = `තෝරපු තරුව: ${star.name} (${star.id})`;
+      wishForm.classList.add("visible");
       infoCard.style.display = "block";
       infoCardBody.innerHTML = `
         <strong>${star.name}</strong><br/>
@@ -675,39 +777,41 @@
         if (bestStar) {
           showStarCard(bestStar);
         } else {
-          selectedStarId = null;
-          infoCard.style.display = "none";
+          clearSelection();
         }
       }
     });
 
-    document.getElementById("wishForm").addEventListener("submit", (e) => {
+    wishForm.addEventListener("submit", (e) => {
       e.preventDefault();
+      if (!selectedStarId) return;
+
+      const target = stars.find((s) => s.id === selectedStarId);
       const sender = document.getElementById("senderInput").value.trim();
       const wish = document.getElementById("wishInput").value.trim();
-      if (!sender || !wish) return;
+      if (!target || !sender || !wish) return;
 
-      const candidates = stars.filter((s) => !s.isWish);
-      candidates.sort((a, b) => {
-        const da = Math.abs(normalizeAngle(a.az - targetYaw)) + Math.abs(a.alt - targetPitch);
-        const db = Math.abs(normalizeAngle(b.az - targetYaw)) + Math.abs(b.alt - targetPitch);
-        return da - db;
-      });
-
-      const target = candidates[0];
-      if (target) {
-        target.isWish = true;
-        target.sender = sender;
-        target.wish = wish;
-        saveWishesToStorage();
-        targetYaw = target.az;
-        targetPitch = Math.max(-10, Math.min(80, target.alt));
-        if (sensorEnabled) {
-          fusedYaw = targetYaw;
-          fusedPitch = targetPitch;
-        }
-        showStarCard(target);
+      // Bring selected star into view if needed, then animate message flying to it
+      targetYaw = target.az;
+      targetPitch = Math.max(-10, Math.min(80, target.alt));
+      if (sensorEnabled) {
+        fusedYaw = targetYaw;
+        fusedPitch = targetPitch;
       }
+
+      flightAnim = {
+        starId: target.id,
+        startTime: performance.now(),
+        duration: 650,
+        onComplete: () => {
+          target.isWish = true;
+          target.sender = sender;
+          target.wish = wish;
+          saveWishesToStorage();
+          showStarCard(target);
+        }
+      };
+
       e.target.reset();
     });
 
