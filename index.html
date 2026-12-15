@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Christmas Sky View — 3D Coordinates</title>
+  <title>Christmas Sky View — 3D Overhead Path</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -58,6 +58,11 @@
       border-color: #6ef2b0;
       color: #9cffce;
     }
+    button.overhead-btn {
+      border-color: #7cc4ff;
+      color: #bce3ff;
+      font-weight: 600;
+    }
 
     .loc-panel {
       display: none;
@@ -80,7 +85,7 @@
       align-items: center;
     }
     .loc-controls input {
-      width: 96px;
+      width: 106px;
       background: rgba(255, 255, 255, 0.08);
       border: 1px solid rgba(255, 255, 255, 0.18);
       color: #fff;
@@ -199,21 +204,22 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading 3D sky... • v18</div>
+    <div class="badge" id="statusBadge">Loading 3D sky... • v19</div>
     <div class="hud-group">
+      <button id="overheadNowBtn" type="button" class="overhead-btn">✈️ Overhead Now</button>
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
       <button id="gpsBtn" type="button">GPS</button>
       <button id="mapToggleBtn" type="button">🗺️ OSM Map</button>
       <button id="skyFilterBtn" type="button" class="active">Above Sky</button>
-      <button id="corridorBtn" type="button">🛫 3D Corridors</button>
+      <button id="corridorBtn" type="button">🛫 3D Path</button>
       <button id="sensorBtn" type="button">Compass / Gyro On</button>
       <button id="resetWishesBtn" type="button">Reset Wishes</button>
     </div>
 
     <div class="loc-panel" id="locPanel">
       <div class="loc-controls">
-        <input id="latInput" type="number" step="0.0001" placeholder="Lat" />
-        <input id="lonInput" type="number" step="0.0001" placeholder="Lon" />
+        <input id="latInput" type="number" step="0.000001" placeholder="Lat" />
+        <input id="lonInput" type="number" step="0.000001" placeholder="Lon" />
         <button id="applyLocBtn" type="button">Set</button>
         <button id="zoomMapBtn" type="button">Zoom: Regional</button>
       </div>
@@ -222,7 +228,7 @@
       </div>
       <div class="loc-caption">
         <span>Click map or airport marker to set 3D origin</span>
-        <span id="mapCoordsReadout">7.3490°, 80.5250°</span>
+        <span id="mapCoordsReadout">7.295582°, 80.449783°</span>
       </div>
     </div>
   </div>
@@ -246,7 +252,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const BUILD_VERSION = "v18";
+    const BUILD_VERSION = "v19";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
     const TAP_HIT_RADIUS = 44;
     const EARTH_RADIUS_M = 6371000;
@@ -263,6 +269,7 @@
     const wishForm = document.getElementById("wishForm");
     const selectedStarLabel = document.getElementById("selectedStarLabel");
     const statusBadge = document.getElementById("statusBadge");
+    const overheadNowBtn = document.getElementById("overheadNowBtn");
     const timeModeBtn = document.getElementById("timeModeBtn");
     const gpsBtn = document.getElementById("gpsBtn");
     const mapToggleBtn = document.getElementById("mapToggleBtn");
@@ -280,11 +287,12 @@
     // Target moment: Dec 25, 2026 12:00:00 CET (UTC+1 => 11:00:00 UTC)
     const CHRISTMAS_TARGET_UTC_MS = Date.UTC(2026, 11, 25, 11, 0, 0);
 
+    // Exact location supplied by user: 7.295582, 80.449783
     let useChristmasTarget = true;
-    let observerLat = 7.3490;
-    let observerLon = 80.5250;
-    let observerAltM = 350;
-    let locLabel = "Hatharaliyadda";
+    let observerLat = 7.295582;
+    let observerLon = 80.449783;
+    let observerAltM = 420;
+    let locLabel = "7.2956°, 80.4498°";
 
     let aboveSkyOnly = true;
 
@@ -294,10 +302,14 @@
     let leafletAirportMarkers = [];
     let mapSpanDeg = 4.5;
 
-    let yaw = 240;
-    let pitch = 22;
-    let targetYaw = 240;
-    let targetPitch = 22;
+    let yaw = 85;
+    let pitch = 45;
+    let targetYaw = 85;
+    let targetPitch = 45;
+
+    // When triggered via Overhead Now, cue phase offset so aircraft passes directly overhead
+    let overheadCueOffsetSec = 0;
+    let overheadCueActiveUntil = 0;
 
     let sensorEnabled = false;
     let usingAbsoluteSensor = false;
@@ -553,16 +565,6 @@
       };
     }
 
-    function haversineKm(lat1, lon1, lat2, lon2) {
-      const dLat = deg2rad(lat2 - lat1);
-      const dLon = deg2rad(lon2 - lon1);
-      const a =
-        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos(deg2rad(lat1)) * Math.cos(deg2rad(lat2)) *
-        Math.sin(dLon / 2) * Math.sin(dLon / 2);
-      return (EARTH_RADIUS_M * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))) / 1000;
-    }
-
     function pointAlongBearing(latDeg, lonDeg, bearingDeg, distKm) {
       const angDist = (distKm * 1000) / EARTH_RADIUS_M;
       const brng = deg2rad(bearingDeg);
@@ -581,6 +583,7 @@
       return { lat: rad2deg(lat2), lon: ((rad2deg(lon2) + 540) % 360) - 180 };
     }
 
+    // 3D ENU calculation from exact observer coordinate (observerLat, observerLon, observerAltM)
     function geoToEnu3D(obsLat, obsLon, obsAltM, tgtLat, tgtLon, tgtAltM, isLandingApproach) {
       const lat0 = deg2rad(obsLat);
       const dLat = deg2rad(tgtLat - obsLat);
@@ -595,12 +598,10 @@
       const az = mod360(rad2deg(Math.atan2(xEastM, yNorthM)));
       let alt = rad2deg(Math.atan2(zUpM, Math.max(1, groundDistM)));
 
-      // Overhead sky-first clamp for landing approach so aircraft descend visibly in the sky
-      // without forcing the user to tilt the phone down toward the ground
       if (isLandingApproach) {
-        alt = Math.max(6.5, Math.min(38, alt));
+        alt = Math.max(8.0, Math.min(72, alt));
       } else {
-        alt = Math.max(4.0, alt);
+        alt = Math.max(6.0, Math.min(78, alt));
       }
 
       const enu = azAltToEnuUnit(az, alt);
@@ -616,93 +617,57 @@
       };
     }
 
-    function findNearestAirport(lat, lon) {
-      let best = AIRPORTS[0];
-      let bestDist = Infinity;
-      for (const ap of AIRPORTS) {
-        const d = haversineKm(lat, lon, ap.lat, ap.lon);
-        if (d < bestDist) {
-          bestDist = d;
-          best = ap;
-        }
+    // Altitude profile along the flight path passing directly over observerLat, observerLon
+    function computePathAltitudeM(cor, alongKm) {
+      const absD = Math.abs(alongKm);
+      if (cor.isOverheadTrack) {
+        // Passes overhead at alongKm = 0 at ~3,400m AGL, climbing/descending smoothly along track
+        return cor.baseAltM + Math.min(4200, absD * 55);
       }
-      return { airport: best, distKm: bestDist };
-    }
-
-    function computeCorridorAltitudeM(cor, distFromHubKm) {
-      const absD = Math.abs(distFromHubKm);
       if (cor.isLandingApproach) {
-        // Smooth descent from cruise/approach altitude down to final sky approach (~750m above hub)
-        const descentM = cor.hubElevM + 750 + absD * 52;
-        return Math.min(cor.cruiseAltM, Math.max(cor.hubElevM + 750, descentM));
+        return cor.baseAltM + Math.min(4800, absD * 58);
       }
-      if (cor.isClimb) {
-        // Smooth climb from lower altitude up to cruise altitude
-        const climbM = cor.hubElevM + 1400 + Math.max(0, distFromHubKm + 130) * 34;
-        return Math.min(cor.cruiseAltM, Math.max(cor.hubElevM + 1400, climbM));
-      }
-      return cor.cruiseAltM;
+      return cor.baseAltM;
     }
 
+    // Build flight path anchored directly to the user's exact location (observerLat, observerLon)
     function rebuildCorridors(utcMs) {
-      const { airport, distKm: apDistKm } = findNearestAirport(observerLat, observerLon);
-      const nearAirport = apDistKm < 260;
-      const anchorLat = nearAirport ? airport.lat : observerLat;
-      const anchorLon = nearAirport ? airport.lon : observerLon;
-      const hubElevM = nearAirport ? airport.elevM : 100;
-      const hubTag = nearAirport ? `${airport.code} Skyway` : "Local Airway";
+      const anchorLat = observerLat;
+      const anchorLon = observerLon;
 
       const specs = [
         {
-          id: "COR-1",
-          name: `${hubTag} • Overhead Landing Approach`,
-          airportCode: airport.code,
-          airportName: airport.name,
-          bearingDeg: 225,
-          cruiseAltM: 7600,
+          id: "OVH-1",
+          name: `Overhead Track (${anchorLat.toFixed(4)}°, ${anchorLon.toFixed(4)}°)`,
+          trackCode: "OVH",
+          bearingDeg: 85,
+          baseAltM: 3400,
+          isOverheadTrack: true,
+          isLandingApproach: false,
+          speedKts: 340,
+          cycleSec: 120,
+          phaseOffsetSec: 0
+        },
+        {
+          id: "OVH-2",
+          name: `Sky Descent Path (${anchorLat.toFixed(4)}°, ${anchorLon.toFixed(4)}°)`,
+          trackCode: "APP",
+          bearingDeg: 265,
+          baseAltM: 3800,
+          isOverheadTrack: false,
           isLandingApproach: true,
-          isClimb: false,
-          hubElevM,
           speedKts: 295,
-          cycleSec: 360,
+          cycleSec: 180,
           phaseOffsetSec: 45
-        },
-        {
-          id: "COR-2",
-          name: `${hubTag} • Departure Climb`,
-          airportCode: airport.code,
-          airportName: airport.name,
-          bearingDeg: 45,
-          cruiseAltM: 10200,
-          isLandingApproach: false,
-          isClimb: true,
-          hubElevM,
-          speedKts: 380,
-          cycleSec: 420,
-          phaseOffsetSec: 95
-        },
-        {
-          id: "COR-3",
-          name: `${hubTag} • High Corridor`,
-          airportCode: airport.code,
-          airportName: airport.name,
-          bearingDeg: 105,
-          cruiseAltM: 10800,
-          isLandingApproach: false,
-          isClimb: false,
-          hubElevM,
-          speedKts: 465,
-          cycleSec: 540,
-          phaseOffsetSec: 210
         }
       ];
 
       const secOfDay = Math.floor(utcMs / 1000);
       activeCorridors = specs.map((sp) => {
         const samplePoints = [];
-        for (let d = -130; d <= 130; d += 13) {
+        for (let d = -65; d <= 65; d += 6.5) {
           const ptGeo = pointAlongBearing(anchorLat, anchorLon, sp.bearingDeg, d);
-          const altM = computeCorridorAltitudeM(sp, d);
+          const altM = computePathAltitudeM(sp, d);
           const pos = geoToEnu3D(
             observerLat,
             observerLon,
@@ -736,15 +701,15 @@
 
     function updateCorridorMarkers(timeSec) {
       if (!corridorsEnabled || !activeCorridors.length) return;
+      const effectiveSec = timeSec + overheadCueOffsetSec;
+
       for (const cor of activeCorridors) {
-        const progress = ((timeSec % cor.cycleSec) / cor.cycleSec);
-        // For landing approach, travel toward hub (from +130km toward -130km)
-        const alongKm = cor.isLandingApproach
-          ? 130 - progress * 260
-          : -130 + progress * 260;
+        const progress = ((effectiveSec % cor.cycleSec) / cor.cycleSec);
+        // alongKm sweeps from -65 km through 0 km (directly overhead) to +65 km
+        const alongKm = -65 + progress * 130;
 
         const ptGeo = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, alongKm);
-        const altM = computeCorridorAltitudeM(cor, alongKm);
+        const altM = computePathAltitudeM(cor, alongKm);
         const pos = geoToEnu3D(
           observerLat,
           observerLon,
@@ -759,7 +724,33 @@
         cor.markerAlt = pos.alt;
         cor.markerAltM = altM;
         cor.markerDistKm = pos.distKm;
+        cor.alongKm = alongKm;
       }
+    }
+
+    function triggerOverheadNow() {
+      const nowSec = performance.now() * 0.001;
+      const primaryCor = activeCorridors[0] || { cycleSec: 120, bearingDeg: 85 };
+      const currentProgress = ((nowSec + overheadCueOffsetSec) % primaryCor.cycleSec) / primaryCor.cycleSec;
+      // Target progress ~0.50 places aircraft right at alongKm ~ 0 (directly overhead)
+      const desiredProgress = 0.50;
+      const deltaProgress = (desiredProgress - currentProgress + 1) % 1;
+      overheadCueOffsetSec += deltaProgress * primaryCor.cycleSec;
+      overheadCueActiveUntil = performance.now() + 8000;
+
+      // Point sky view upward along the path overhead
+      targetYaw = primaryCor.bearingDeg;
+      targetPitch = 56;
+      if (sensorEnabled) {
+        fusedYaw = targetYaw;
+        fusedPitch = targetPitch;
+      }
+
+      updateCorridorMarkers(nowSec);
+      if (activeCorridors[0]) {
+        showCorridorCard(activeCorridors[0]);
+      }
+      updateStatusBadge();
     }
 
     function syncLeafletMap() {
@@ -775,7 +766,7 @@
         leafletMap = L.map("leafletMapBox", {
           zoomControl: true,
           attributionControl: false
-        }).setView([observerLat, observerLon], 9);
+        }).setView([observerLat, observerLon], 10);
 
         L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
           maxZoom: 18
@@ -802,7 +793,7 @@
 
           apM.on("click", (ev) => {
             L.DomEvent.stopPropagation(ev);
-            setObserverLocation(ap.lat, ap.lon, `${ap.code} (${ap.lat.toFixed(2)}°, ${ap.lon.toFixed(2)}°)`, ap.elevM + 10);
+            setObserverLocation(ap.lat, ap.lon, `${ap.code} (${ap.lat.toFixed(4)}°, ${ap.lon.toFixed(4)}°)`, ap.elevM + 10);
           });
           leafletAirportMarkers.push(apM);
         }
@@ -811,8 +802,8 @@
           setObserverLocation(
             ev.latlng.lat,
             ev.latlng.lng,
-            `OSM (${ev.latlng.lat.toFixed(2)}°, ${ev.latlng.lng.toFixed(2)}°)`,
-            120
+            `${ev.latlng.lat.toFixed(4)}°, ${ev.latlng.lng.toFixed(4)}°`,
+            420
           );
         });
       } else {
@@ -831,13 +822,13 @@
 
       if (corridorsEnabled) {
         for (const cor of activeCorridors) {
-          const pA = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, -130);
-          const pB = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, 130);
+          const pA = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, -65);
+          const pB = pointAlongBearing(cor.anchorLat, cor.anchorLon, cor.bearingDeg, 65);
           const poly = L.polyline([[pA.lat, pA.lon], [pB.lat, pB.lon]], {
             color: "#6ef2b0",
             weight: 2,
             dashArray: "6,6",
-            opacity: 0.8
+            opacity: 0.85
           }).addTo(leafletMap);
           leafletCorridorLines.push(poly);
         }
@@ -885,12 +876,8 @@
       const modeLabel = useChristmasTarget
         ? "Dec 25, 2026 12:00 CET"
         : `Live: ${new Date(utcMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-      const nextPass = activeCorridors.length
-        ? Math.min(...activeCorridors.map((c) => c.nextPassMin))
-        : null;
-      const corrPart = corridorsEnabled && nextPass !== null ? ` • 🛫 Pass ~${nextPass}m` : "";
-      const skyPart = aboveSkyOnly ? "Above" : "AllSky";
-      statusBadge.textContent = `${modeLabel} • ${locLabel} • ${skyPart} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°${corrPart} • ${BUILD_VERSION}`;
+      const ovhTag = performance.now() < overheadCueActiveUntil ? " • ✈️ OVERHEAD" : "";
+      statusBadge.textContent = `${modeLabel} • ${locLabel} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°${ovhTag} • ${BUILD_VERSION}`;
     }
 
     function updateStarPositions() {
@@ -909,14 +896,14 @@
       }
     }
 
-    function setObserverLocation(lat, lon, label, altM = 120) {
+    function setObserverLocation(lat, lon, label, altM = 420) {
       observerLat = lat;
       observerLon = lon;
       observerAltM = altM;
-      locLabel = label;
-      latInput.value = lat.toFixed(4);
-      lonInput.value = lon.toFixed(4);
-      mapCoordsReadout.textContent = `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`;
+      locLabel = label || `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`;
+      latInput.value = lat.toFixed(6);
+      lonInput.value = lon.toFixed(6);
+      mapCoordsReadout.textContent = `${lat.toFixed(6)}°, ${lon.toFixed(6)}°`;
       updateStarPositions();
     }
 
@@ -1033,8 +1020,8 @@
       ctx.save();
       for (const cor of activeCorridors) {
         const isSel = cor.id === selectedCorridorId;
-        ctx.strokeStyle = isSel ? "rgba(156, 255, 206, 0.86)" : "rgba(110, 242, 176, 0.4)";
-        ctx.lineWidth = isSel ? 2.2 : 1.4;
+        ctx.strokeStyle = isSel ? "rgba(156, 255, 206, 0.9)" : "rgba(110, 242, 176, 0.44)";
+        ctx.lineWidth = isSel ? 2.4 : 1.5;
         ctx.setLineDash([7, 6]);
 
         let penDown = false;
@@ -1062,17 +1049,17 @@
         if (cor.markerAlt >= 0 && cor.markerEnu) {
           const mPt = projectEnuUnit3D(cor.markerEnu, camBasis);
           if (mPt) {
-            cor._screen = { x: mPt.x, y: mPt.y, radius: 9 };
+            cor._screen = { x: mPt.x, y: mPt.y, radius: 10 };
 
-            ctx.fillStyle = isSel ? "#b8ffd9" : "#6ef2b0";
+            ctx.fillStyle = isSel ? "#d4ffe9" : "#6ef2b0";
             ctx.beginPath();
-            ctx.arc(mPt.x, mPt.y, isSel ? 5.2 : 4, 0, Math.PI * 2);
+            ctx.arc(mPt.x, mPt.y, isSel ? 5.5 : 4.2, 0, Math.PI * 2);
             ctx.fill();
 
-            ctx.fillStyle = "rgba(156, 255, 206, 0.92)";
+            ctx.fillStyle = "rgba(156, 255, 206, 0.94)";
             ctx.font = "11px system-ui";
             ctx.textAlign = "left";
-            ctx.fillText(`🛫 +${cor.nextPassMin}m (${cor.airportCode})`, mPt.x + 8, mPt.y + 4);
+            ctx.fillText(`✈️ ${cor.trackCode} (${cor.alongKm.toFixed(0)}km)`, mPt.x + 8, mPt.y + 4);
           } else {
             cor._screen = null;
           }
@@ -1253,8 +1240,8 @@
       requestAnimationFrame(draw);
     }
 
-    latInput.value = observerLat.toFixed(4);
-    lonInput.value = observerLon.toFixed(4);
+    latInput.value = observerLat.toFixed(6);
+    lonInput.value = observerLon.toFixed(6);
     corridorBtn.classList.add("corridor-active");
     updateStarPositions();
     requestAnimationFrame(draw);
@@ -1272,6 +1259,7 @@
     }
 
     closeInfoBtn.addEventListener("click", clearSelection);
+    overheadNowBtn.addEventListener("click", triggerOverheadNow);
 
     skyFilterBtn.addEventListener("click", () => {
       aboveSkyOnly = !aboveSkyOnly;
@@ -1298,7 +1286,7 @@
       const lat = parseFloat(latInput.value);
       const lon = parseFloat(lonInput.value);
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return;
-      setObserverLocation(lat, lon, `OSM/Custom (${lat.toFixed(2)}°, ${lon.toFixed(2)}°)`);
+      setObserverLocation(lat, lon, `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`);
     });
 
     fallbackMapCanvas.addEventListener("pointerdown", (e) => {
@@ -1316,7 +1304,7 @@
 
       const clickedLon = lonMin + (px / w) * (lonMax - lonMin);
       const clickedLat = latMax - (py / h) * (latMax - latMin);
-      setObserverLocation(clickedLat, clickedLon, `Map (${clickedLat.toFixed(2)}°, ${clickedLon.toFixed(2)}°)`);
+      setObserverLocation(clickedLat, clickedLon, `${clickedLat.toFixed(4)}°, ${clickedLon.toFixed(4)}°`);
     });
 
     corridorBtn.addEventListener("click", () => {
@@ -1361,8 +1349,8 @@
           setObserverLocation(
             pos.coords.latitude,
             pos.coords.longitude,
-            `GPS (${pos.coords.latitude.toFixed(2)}°, ${pos.coords.longitude.toFixed(2)}°)`,
-            typeof pos.coords.altitude === "number" ? pos.coords.altitude : 120
+            `GPS (${pos.coords.latitude.toFixed(4)}°, ${pos.coords.longitude.toFixed(4)}°)`,
+            typeof pos.coords.altitude === "number" ? pos.coords.altitude : 420
           );
           gpsBtn.textContent = "GPS ✓";
           gpsBtn.classList.add("active");
@@ -1423,10 +1411,9 @@
       selectedCorridorId = cor.id;
       infoCard.style.display = "block";
       infoCardBody.innerHTML = `
-        <strong>🛫 ${cor.name}</strong><br/>
-        Nearest Hub: <code>${cor.airportCode}</code> — ${cor.airportName}<br/>
-        Next Pass Time: <strong>~${cor.nextPassMin} min</strong><br/>
-        3D Alt / Range: ${Math.round(cor.markerAltM).toLocaleString()} m • ${cor.markerDistKm.toFixed(1)} km<br/>
+        <strong>✈️ ${cor.name}</strong><br/>
+        Origin: <code>${observerLat.toFixed(6)}°, ${observerLon.toFixed(6)}°</code><br/>
+        Track Offset: <strong>${cor.alongKm.toFixed(1)} km</strong> • 3D Alt: ${Math.round(cor.markerAltM).toLocaleString()} m<br/>
         Az / Alt: ${cor.markerAz.toFixed(1)}° / ${cor.markerAlt.toFixed(1)}°
       `;
     }
