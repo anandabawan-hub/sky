@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Christmas Sky View — v23 (Live + Est. Flights)</title>
+  <title>Christmas Sky View — v24 (Proximity + Live/Est Flights)</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -193,13 +193,13 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading 3D sky... • v23</div>
+    <div class="badge" id="statusBadge">Loading 3D sky... • v24</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button">Now (Live UTC)</button>
       <button id="gpsBtn" type="button">GPS</button>
       <button id="mapToggleBtn" type="button">🗺️ OSM Map</button>
       <button id="skyFilterBtn" type="button" class="active">Above Sky</button>
-      <button id="flightBtn" type="button" class="flight-active">🛰️ Live Flights</button>
+      <button id="flightBtn" type="button" class="flight-active">🛰️ Flights: ON</button>
       <button id="sensorBtn" type="button">Compass / Gyro On</button>
       <button id="resetWishesBtn" type="button">Reset Wishes</button>
     </div>
@@ -241,14 +241,18 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const BUILD_VERSION = "v23";
+    const BUILD_VERSION = "v24";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
-    const FLIGHT_CACHE_KEY = "sky_v23_flight_cache_v1";
+    const FLIGHT_CACHE_KEY = "sky_v24_flight_cache_v1";
     const TAP_HIT_RADIUS = 44;
     const EARTH_RADIUS_M = 6371000;
     const CAMERA_FOV_DEG = 62;
-    const LIVE_POLL_MS = 20000;
+    const LIVE_POLL_MS = 25000;
     const MAX_RENDER_FLIGHTS = 90;
+    const PROXIMITY_ALERT_KM = 250;
+
+    // Optional: set to your Cloudflare Worker / backend proxy URL if you use OpenSky OAuth2
+    const FLIGHT_PROXY_URL = "";
 
     const canvas = document.getElementById("skyCanvas");
     const ctx = canvas.getContext("2d");
@@ -290,7 +294,7 @@
     let leafletAirportMarkers = [];
     let leafletFlightLayer = null;
     let mapInitializedOnce = false;
-    let mapSpanDeg = 6.5;
+    let mapSpanDeg = 4.5;
 
     let yaw = 85;
     let pitch = 45;
@@ -596,10 +600,22 @@
       });
     }
 
+    function updateFlightButtonLabel() {
+      if (!flightsEnabled) {
+        flightBtn.textContent = "🛰️ Flights: OFF";
+        flightBtn.classList.remove("flight-active");
+        return;
+      }
+      flightBtn.classList.add("flight-active");
+      const modeText = flightSourceMode === "LIVE" ? "LIVE" : "EST";
+      flightBtn.textContent = `🛰️ Flights: ${modeText}`;
+    }
+
     async function fetchLiveFlights(force = false) {
       if (!flightsEnabled) {
         flightSourceMode = "OFF";
         renderedFlights = [];
+        updateFlightButtonLabel();
         syncLeafletFlights();
         return;
       }
@@ -607,14 +623,19 @@
       if (!force && now - lastLiveFetchMs < LIVE_POLL_MS) return;
       lastLiveFetchMs = now;
 
-      const spanLat = Math.min(14, Math.max(4, mapSpanDeg * 1.1));
-      const spanLon = Math.min(18, Math.max(6, mapSpanDeg * 1.4));
+      // Clamp bounding box to <= 25 sq° (1-credit OpenSky tier)
+      const spanLat = Math.min(2.5, Math.max(1.5, mapSpanDeg * 0.5));
+      const spanLon = Math.min(2.5, Math.max(1.5, mapSpanDeg * 0.5));
       const lamin = (observerLat - spanLat).toFixed(3);
       const lamax = (observerLat + spanLat).toFixed(3);
       const lomin = (observerLon - spanLon).toFixed(3);
       const lomax = (observerLon + spanLon).toFixed(3);
 
-      const url = `https://opensky-network.org/api/states/all?lamin=${lamin}&lomin=${lomin}&lamax=${lamax}&lomax=${lomax}`;
+      const query = `lamin=${lamin}&lomin=${lomin}&lamax=${lamax}&lomax=${lomax}`;
+      const url = FLIGHT_PROXY_URL
+        ? `${FLIGHT_PROXY_URL}?${query}`
+        : `https://opensky-network.org/api/states/all?${query}`;
+
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 7000);
 
@@ -656,6 +677,7 @@
           saveFlightCache(cachedFlightStates, now);
           flightSourceMode = "LIVE";
           lastLiveError = "";
+          updateFlightButtonLabel();
           return;
         }
         throw new Error("Empty states");
@@ -667,13 +689,14 @@
           if (cached && cached.states.length) {
             cachedFlightStates = cached.states;
             flightSourceMode = "EST-DR";
-            return;
+          } else {
+            cachedFlightStates = buildScheduledFallback(now);
+            flightSourceMode = "EST-SCHED";
           }
-          cachedFlightStates = buildScheduledFallback(now);
-          flightSourceMode = "EST-SCHED";
-        } else if (flightSourceMode === "LIVE") {
+        } else if (flightSourceMode === "LIVE" || flightSourceMode === "INIT") {
           flightSourceMode = "EST-DR";
         }
+        updateFlightButtonLabel();
       }
     }
 
@@ -688,8 +711,9 @@
       }
 
       const ageSec = Math.max(0, (nowMs - (cachedFlightStates[0]?.anchorMs || nowMs)) / 1000);
-      if (flightSourceMode === "LIVE" && ageSec > 35) {
+      if (flightSourceMode === "LIVE" && ageSec > 45) {
         flightSourceMode = "EST-DR";
+        updateFlightButtonLabel();
       }
 
       renderedFlights = cachedFlightStates.slice(0, MAX_RENDER_FLIGHTS).map((f) => {
@@ -710,6 +734,8 @@
           _screen: null
         };
       });
+
+      renderedFlights.sort((a, b) => a.distKm - b.distKm);
     }
 
     function syncLeafletFlights() {
@@ -722,13 +748,14 @@
 
       for (const f of renderedFlights.slice(0, 60)) {
         const isEst = flightSourceMode !== "LIVE";
+        const isNear = f.distKm <= PROXIMITY_ALERT_KM;
         const marker = L.circleMarker([f.estLat, f.estLon], {
-          radius: f.id === selectedFlightId ? 6 : 4,
-          color: isEst ? "#ffd27d" : "#6ef2b0",
-          fillColor: isEst ? "#ffd27d" : "#6ef2b0",
-          fillOpacity: 0.85,
+          radius: f.id === selectedFlightId ? 6.5 : (isNear ? 5 : 3.8),
+          color: isNear ? "#6ef2b0" : (isEst ? "#ffd27d" : "#7cc4ff"),
+          fillColor: isNear ? "#6ef2b0" : (isEst ? "#ffd27d" : "#7cc4ff"),
+          fillOpacity: 0.88,
           weight: 1.5
-        }).bindTooltip(`${f.callsign} • ${Math.round((f.speedMs || 0) * 1.94384)} kt (${flightSourceMode})`);
+        }).bindTooltip(`${f.callsign} • ${Math.round(f.distKm)} km (${flightSourceMode})`);
         marker.on("click", (ev) => {
           L.DomEvent.stopPropagation(ev);
           showFlightCard(f);
@@ -747,7 +774,7 @@
 
       if (!leafletMap) {
         leafletMap = L.map("leafletMapBox", { zoomControl: true, attributionControl: false })
-          .setView([observerLat, observerLon], 7);
+          .setView([observerLat, observerLon], 8);
         L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18 }).addTo(leafletMap);
 
         leafletMarker = L.circleMarker([observerLat, observerLon], {
@@ -772,7 +799,7 @@
 
         mapInitializedOnce = true;
       } else if (forceCenter || !mapInitializedOnce) {
-        const zoomLevel = Math.max(leafletMap.getZoom(), mapSpanDeg > 8 ? 6 : 8);
+        const zoomLevel = Math.max(leafletMap.getZoom(), mapSpanDeg > 6 ? 7 : 8);
         leafletMap.setView([observerLat, observerLon], zoomLevel, { animate: true });
         mapInitializedOnce = true;
       }
@@ -806,8 +833,8 @@
 
       for (const f of renderedFlights) {
         const p = toXY(f.estLat, f.estLon);
-        fallbackMapCtx.fillStyle = flightSourceMode === "LIVE" ? "#6ef2b0" : "#ffd27d";
-        fallbackMapCtx.beginPath(); fallbackMapCtx.arc(p.x, p.y, 3, 0, Math.PI * 2); fallbackMapCtx.fill();
+        fallbackMapCtx.fillStyle = f.distKm <= PROXIMITY_ALERT_KM ? "#6ef2b0" : "#ffd27d";
+        fallbackMapCtx.beginPath(); fallbackMapCtx.arc(p.x, p.y, 3.2, 0, Math.PI * 2); fallbackMapCtx.fill();
       }
       fallbackMapCtx.restore();
     }
@@ -819,7 +846,9 @@
     function updateStatusBadge() {
       const utcMs = getActiveUtcMs();
       const modeLabel = useChristmasTarget ? "Dec 25, 2026 12:00 CET" : `UTC ${new Date(utcMs).toISOString().slice(11, 19)}`;
-      const fTag = flightsEnabled ? ` • ✈️ ${flightSourceMode} (${renderedFlights.length})` : " • ✈️ OFF";
+      const near = renderedFlights.find((f) => f.aboveHorizon && f.distKm <= PROXIMITY_ALERT_KM);
+      const nearTag = near ? ` • 📡 ${near.callsign} (${Math.round(near.distKm)}km)` : "";
+      const fTag = flightsEnabled ? ` • ✈️ ${flightSourceMode} (${renderedFlights.length})${nearTag}` : " • ✈️ OFF";
       statusBadge.textContent = `${modeLabel} • ${locLabel} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°${fTag} • ${BUILD_VERSION}`;
     }
 
@@ -918,13 +947,14 @@
         f._screen = { x: pt.x, y: pt.y, radius: 12 };
 
         const isSel = f.id === selectedFlightId;
-        ctx.fillStyle = isSel ? "#ffffff" : (isEst ? "#ffd27d" : "#6ef2b0");
+        const isNear = f.distKm <= PROXIMITY_ALERT_KM;
+        ctx.fillStyle = isSel ? "#ffffff" : (isNear ? "#6ef2b0" : (isEst ? "#ffd27d" : "#7cc4ff"));
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, isSel ? 5.5 : 3.8, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, isSel ? 5.8 : (isNear ? 4.8 : 3.5), 0, Math.PI * 2);
         ctx.fill();
 
-        if (f.distKm < 260 || isSel) {
-          ctx.fillStyle = isEst ? "rgba(255, 210, 125, 0.92)" : "rgba(156, 255, 206, 0.92)";
+        if (isNear || isSel) {
+          ctx.fillStyle = isNear ? "rgba(156, 255, 206, 0.95)" : "rgba(255, 210, 125, 0.92)";
           ctx.fillText(`✈️ ${f.callsign} (${Math.round(f.distKm)}km)`, pt.x + 7, pt.y + 4);
         }
       }
@@ -1040,8 +1070,8 @@
     });
 
     zoomMapBtn.addEventListener("click", () => {
-      mapSpanDeg = mapSpanDeg > 8 ? 3.5 : 11.0;
-      zoomMapBtn.textContent = mapSpanDeg > 8 ? "Zoom: Regional" : "Zoom: Local";
+      mapSpanDeg = mapSpanDeg > 5 ? 3.0 : 5.0;
+      zoomMapBtn.textContent = mapSpanDeg > 5 ? "Zoom: Regional" : "Zoom: Local";
       fetchLiveFlights(true).then(() => syncLeafletMap(true));
     });
 
@@ -1064,8 +1094,14 @@
 
     flightBtn.addEventListener("click", () => {
       flightsEnabled = !flightsEnabled;
-      flightBtn.classList.toggle("flight-active", flightsEnabled);
-      if (!flightsEnabled) { selectedFlightId = null; flightSourceMode = "OFF"; renderedFlights = []; }
+      if (!flightsEnabled) {
+        selectedFlightId = null;
+        flightSourceMode = "OFF";
+        renderedFlights = [];
+      } else {
+        flightSourceMode = cachedFlightStates.length ? "EST-DR" : "INIT";
+      }
+      updateFlightButtonLabel();
       fetchLiveFlights(true).then(updateStarPositions);
       updateStatusBadge();
       syncLeafletFlights();
@@ -1120,12 +1156,13 @@
       selectedStarId = null; wishForm.classList.remove("visible");
       selectedFlightId = f.id; infoCard.style.display = "block";
       const kts = Math.round((f.speedMs || 0) * 1.94384);
+      const isLive = flightSourceMode === "LIVE";
       infoCardBody.innerHTML = `
         <strong>✈️ ${f.callsign}</strong> (${flightSourceMode})<br/>
         Pos: <code>${f.estLat.toFixed(4)}°, ${f.estLon.toFixed(4)}°</code><br/>
         Alt: ${Math.round(f.altM || 0).toLocaleString()} m • Speed: <strong>${kts} kt</strong> • Hdg: ${Math.round(f.headingDeg || 0)}°<br/>
-        Est. Offset: +${f.estAgeSec}s • Dist: ${f.distKm.toFixed(1)} km
-        ${lastLiveError && flightSourceMode !== "LIVE" ? `<br/><small style="color:#ffd27d">Feed note: ${lastLiveError}</small>` : ""}
+        Est. Offset: +${f.estAgeSec}s • Dist: ${f.distKm.toFixed(1)} km • Az: ${Math.round(f.az)}°
+        ${!isLive ? `<br/><small style="color:#ffd27d">Estimated/fallback${lastLiveError ? ` (${lastLiveError})` : ""}</small>` : ""}
       `;
     }
 
