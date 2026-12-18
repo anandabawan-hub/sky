@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Christmas Sky View — v24 (Proximity + Live/Est Flights)</title>
+  <title>Christmas Sky View — v25 (Proximity + Live/Est Flights)</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -193,7 +193,7 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading 3D sky... • v24</div>
+    <div class="badge" id="statusBadge">Loading 3D sky... • v25</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button">Now (Live UTC)</button>
       <button id="gpsBtn" type="button">GPS</button>
@@ -241,9 +241,9 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const BUILD_VERSION = "v24";
+    const BUILD_VERSION = "v25";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
-    const FLIGHT_CACHE_KEY = "sky_v24_flight_cache_v1";
+    const FLIGHT_CACHE_KEY = "sky_v25_flight_cache_v1";
     const TAP_HIT_RADIUS = 44;
     const EARTH_RADIUS_M = 6371000;
     const CAMERA_FOV_DEG = 62;
@@ -251,8 +251,8 @@
     const MAX_RENDER_FLIGHTS = 90;
     const PROXIMITY_ALERT_KM = 250;
 
-    // Optional: set to your Cloudflare Worker / backend proxy URL if you use OpenSky OAuth2
-    const FLIGHT_PROXY_URL = "";
+    // Cloudflare Worker proxy (ADSB.lol -> OpenSky states format)
+    const FLIGHT_PROXY_URL = "https://skygo.anandabawan.workers.dev";
 
     const canvas = document.getElementById("skyCanvas");
     const ctx = canvas.getContext("2d");
@@ -291,9 +291,7 @@
 
     let leafletMap = null;
     let leafletMarker = null;
-    let leafletAirportMarkers = [];
     let leafletFlightLayer = null;
-    let mapInitializedOnce = false;
     let mapSpanDeg = 4.5;
 
     let yaw = 85;
@@ -623,7 +621,6 @@
       if (!force && now - lastLiveFetchMs < LIVE_POLL_MS) return;
       lastLiveFetchMs = now;
 
-      // Clamp bounding box to <= 25 sq° (1-credit OpenSky tier)
       const spanLat = Math.min(2.5, Math.max(1.5, mapSpanDeg * 0.5));
       const spanLon = Math.min(2.5, Math.max(1.5, mapSpanDeg * 0.5));
       const lamin = (observerLat - spanLat).toFixed(3);
@@ -632,12 +629,13 @@
       const lomax = (observerLon + spanLon).toFixed(3);
 
       const query = `lamin=${lamin}&lomin=${lomin}&lamax=${lamax}&lomax=${lomax}`;
-      const url = FLIGHT_PROXY_URL
-        ? `${FLIGHT_PROXY_URL}?${query}`
+      const baseProxy = FLIGHT_PROXY_URL.replace(/\/+$/, "");
+      const url = baseProxy
+        ? `${baseProxy}/?${query}`
         : `https://opensky-network.org/api/states/all?${query}`;
 
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 7000);
+      const timer = setTimeout(() => ctrl.abort(), 8000);
 
       try {
         const res = await fetch(url, { signal: ctrl.signal, cache: "no-store" });
@@ -650,7 +648,7 @@
         for (const st of states) {
           const icao = st[0];
           const callsign = (st[1] || icao || "").trim();
-          const country = st[2] || "Unknown";
+          const country = st[2] || "ADS-B";
           const lon = st[5], lat = st[6];
           const baroAlt = st[7], geoAlt = st[13];
           const onGround = Boolean(st[8]);
@@ -711,7 +709,7 @@
       }
 
       const ageSec = Math.max(0, (nowMs - (cachedFlightStates[0]?.anchorMs || nowMs)) / 1000);
-      if (flightSourceMode === "LIVE" && ageSec > 45) {
+      if (flightSourceMode === "LIVE" && ageSec > 60) {
         flightSourceMode = "EST-DR";
         updateFlightButtonLabel();
       }
@@ -764,6 +762,21 @@
       }
     }
 
+    function setObserverLocation(lat, lon, labelText, recenterMap = true) {
+      observerLat = Math.max(-85, Math.min(85, lat));
+      observerLon = ((lon + 540) % 360) - 180;
+      locLabel = labelText || `${observerLat.toFixed(4)}°, ${observerLon.toFixed(4)}°`;
+      latInput.value = observerLat.toFixed(6);
+      lonInput.value = observerLon.toFixed(6);
+      mapCoordsReadout.textContent = `${observerLat.toFixed(6)}°, ${observerLon.toFixed(6)}°`;
+      if (leafletMarker) leafletMarker.setLatLng([observerLat, observerLon]);
+      if (leafletMap && recenterMap) leafletMap.setView([observerLat, observerLon], leafletMap.getZoom());
+      fetchLiveFlights(true).then(() => {
+        computeDeadReckonedFlights(getActiveUtcMs());
+        syncLeafletFlights();
+      });
+    }
+
     function syncLeafletMap(forceCenter = false) {
       if (typeof L === "undefined") {
         fallbackMapCanvas.style.display = "block";
@@ -787,451 +800,321 @@
           }).bindTooltip(`${ap.code} — ${ap.name}`, { direction: "top" }).addTo(leafletMap);
           apM.on("click", (ev) => {
             L.DomEvent.stopPropagation(ev);
-            setObserverLocation(ap.lat, ap.lon, `${ap.code} (${ap.lat.toFixed(4)}°, ${ap.lon.toFixed(4)}°)`, ap.elevM + 10);
-            syncLeafletMap(true);
+            setObserverLocation(ap.lat, ap.lon, `${ap.code} (${ap.lat.toFixed(2)}°)`, true);
           });
-          leafletAirportMarkers.push(apM);
         }
 
         leafletMap.on("click", (ev) => {
-          setObserverLocation(ev.latlng.lat, ev.latlng.lng, `${ev.latlng.lat.toFixed(4)}°, ${ev.latlng.lng.toFixed(4)}°`, 420);
+          setObserverLocation(ev.latlng.lat, ev.latlng.lng, null, false);
         });
-
-        mapInitializedOnce = true;
-      } else if (forceCenter || !mapInitializedOnce) {
-        const zoomLevel = Math.max(leafletMap.getZoom(), mapSpanDeg > 6 ? 7 : 8);
-        leafletMap.setView([observerLat, observerLon], zoomLevel, { animate: true });
-        mapInitializedOnce = true;
+      } else if (forceCenter) {
+        leafletMap.setView([observerLat, observerLon], leafletMap.getZoom());
       }
 
-      if (leafletMarker) leafletMarker.setLatLng([observerLat, observerLon]);
+      leafletMarker.setLatLng([observerLat, observerLon]);
       syncLeafletFlights();
-      setTimeout(() => { if (leafletMap) leafletMap.invalidateSize(); }, 60);
+      setTimeout(() => leafletMap.invalidateSize(), 60);
     }
 
     function drawFallbackMap() {
-      const dpr = window.devicePixelRatio || 1;
-      const rect = fallbackMapCanvas.getBoundingClientRect();
-      const w = Math.max(240, rect.width || 340), h = Math.max(150, rect.height || 205);
-      fallbackMapCanvas.width = Math.round(w * dpr);
-      fallbackMapCanvas.height = Math.round(h * dpr);
-      fallbackMapCtx.save();
-      fallbackMapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      fallbackMapCtx.fillStyle = "#071124";
+      const w = fallbackMapCanvas.width = fallbackMapCanvas.clientWidth || 360;
+      const h = fallbackMapCanvas.height = fallbackMapCanvas.clientHeight || 205;
+      fallbackMapCtx.fillStyle = "#08142b";
       fallbackMapCtx.fillRect(0, 0, w, h);
-
-      const latMin = observerLat - mapSpanDeg * 0.5, latMax = observerLat + mapSpanDeg * 0.5;
-      const lonMin = observerLon - mapSpanDeg * 0.65, lonMax = observerLon + mapSpanDeg * 0.65;
       const toXY = (lat, lon) => ({
-        x: ((lon - lonMin) / (lonMax - lonMin)) * w,
-        y: h - ((lat - latMin) / (latMax - latMin)) * h
+        x: ((lon - (observerLon - mapSpanDeg)) / (mapSpanDeg * 2)) * w,
+        y: (1 - (lat - (observerLat - mapSpanDeg)) / (mapSpanDeg * 2)) * h
       });
-
-      const obs = toXY(observerLat, observerLon);
-      fallbackMapCtx.strokeStyle = "#ffe27a";
-      fallbackMapCtx.beginPath(); fallbackMapCtx.arc(obs.x, obs.y, 7, 0, Math.PI * 2); fallbackMapCtx.stroke();
-
-      for (const f of renderedFlights) {
+      for (const f of renderedFlights.slice(0, 50)) {
         const p = toXY(f.estLat, f.estLon);
-        fallbackMapCtx.fillStyle = f.distKm <= PROXIMITY_ALERT_KM ? "#6ef2b0" : "#ffd27d";
-        fallbackMapCtx.beginPath(); fallbackMapCtx.arc(p.x, p.y, 3.2, 0, Math.PI * 2); fallbackMapCtx.fill();
+        fallbackMapCtx.fillStyle = flightSourceMode === "LIVE" ? "#6ef2b0" : "#ffd27d";
+        fallbackMapCtx.beginPath();
+        fallbackMapCtx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+        fallbackMapCtx.fill();
       }
-      fallbackMapCtx.restore();
+      const obs = toXY(observerLat, observerLon);
+      fallbackMapCtx.fillStyle = "#ffe27a";
+      fallbackMapCtx.beginPath();
+      fallbackMapCtx.arc(obs.x, obs.y, 5.5, 0, Math.PI * 2);
+      fallbackMapCtx.fill();
     }
 
     function getActiveUtcMs() {
       return useChristmasTarget ? CHRISTMAS_TARGET_UTC_MS : Date.now();
     }
 
-    function updateStatusBadge() {
+    function showStarCard(star, az, alt) {
+      selectedStarId = star.id;
+      selectedFlightId = null;
+      selectedStarLabel.textContent = `තෝරපු තරුව: ${star.name} (${star.id})`;
+      wishForm.classList.add("visible");
+      const wishHtml = star.isWish
+        ? `<div style="margin-top:6px;color:#ffe99c;">✨ <b>${star.sender}</b>: "${star.wish}"</div>`
+        : `<div style="margin-top:6px;color:#9fb6e0;">තවම wish එකක් නැහැ — පහළින් යවන්න.</div>`;
+      infoCardBody.innerHTML = `<b>${star.name}</b> (${star.id})<br>Az: ${az.toFixed(1)}° • Alt: ${alt.toFixed(1)}°${wishHtml}`;
+      infoCard.style.display = "block";
+    }
+
+    function showFlightCard(f) {
+      selectedFlightId = f.id;
+      infoCardBody.innerHTML = `
+        <b>✈️ ${f.callsign}</b> (${f.source})<br>
+        Pos: ${f.estLat.toFixed(4)}°, ${f.estLon.toFixed(4)}°<br>
+        Alt: ${Math.round(f.altM)} m • Speed: ${Math.round((f.speedMs || 0) * 1.94384)} kt • Hdg: ${Math.round(f.headingDeg || 0)}°<br>
+        Dist: ${f.distKm.toFixed(1)} km • Az: ${Math.round(f.az)}°<br>
+        ${f.source === "LIVE" ? `<span style="color:#6ef2b0;">Live ADS-B via skygo proxy</span>` : `<span style="color:#ffd27d;">Estimated/fallback (age ${f.estAgeSec}s)</span>`}
+      `;
+      infoCard.style.display = "block";
+      syncLeafletFlights();
+    }
+
+    function resizeCanvas() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(window.innerWidth * dpr);
+      canvas.height = Math.floor(window.innerHeight * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function drawFrame(nowMs) {
+      const w = window.innerWidth, h = window.innerHeight;
       const utcMs = getActiveUtcMs();
-      const modeLabel = useChristmasTarget ? "Dec 25, 2026 12:00 CET" : `UTC ${new Date(utcMs).toISOString().slice(11, 19)}`;
-      const near = renderedFlights.find((f) => f.aboveHorizon && f.distKm <= PROXIMITY_ALERT_KM);
-      const nearTag = near ? ` • 📡 ${near.callsign} (${Math.round(near.distKm)}km)` : "";
-      const fTag = flightsEnabled ? ` • ✈️ ${flightSourceMode} (${renderedFlights.length})${nearTag}` : " • ✈️ OFF";
-      statusBadge.textContent = `${modeLabel} • ${locLabel} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}°${fTag} • ${BUILD_VERSION}`;
-    }
 
-    function updateStarPositions() {
-      const utcMs = getActiveUtcMs();
-      for (const s of stars) {
-        const res = raDecToCelestialEnu(s.raHours, s.decDeg, observerLat, observerLon, utcMs);
-        s.az = res.az; s.alt = res.alt; s.enu = res.enu;
-      }
-      computeDeadReckonedFlights(utcMs);
-      updateStatusBadge();
-      if (locPanel.classList.contains("visible")) syncLeafletMap(false);
-    }
-
-    function setObserverLocation(lat, lon, label, altM = 420) {
-      observerLat = lat; observerLon = lon; observerAltM = altM;
-      locLabel = label || `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`;
-      latInput.value = lat.toFixed(6); lonInput.value = lon.toFixed(6);
-      mapCoordsReadout.textContent = `${lat.toFixed(6)}°, ${lon.toFixed(6)}°`;
-      fetchLiveFlights(true).then(updateStarPositions);
-      updateStarPositions();
-    }
-
-    function updateCameraGaze(dtSec) {
-      if (sensorEnabled && !dragging && compassYaw !== null) {
+      if (sensorEnabled && compassYaw !== null) {
         targetYaw = compassYaw;
-        if (compassPitch !== null) targetPitch = Math.max(-15, Math.min(85, compassPitch));
-        const factor = 1 - Math.exp(-24 * dtSec);
-        yaw = mod360(yaw + normalizeAngle(targetYaw - yaw) * factor);
-        pitch += (targetPitch - pitch) * factor;
-        return;
+        if (compassPitch !== null) targetPitch = compassPitch;
       }
-      const factor = 1 - Math.exp(-14 * dtSec);
-      const dYaw = normalizeAngle(targetYaw - yaw);
-      if (Math.abs(dYaw) > 0.02) yaw = mod360(yaw + dYaw * factor);
-      const dPitch = targetPitch - pitch;
-      if (Math.abs(dPitch) > 0.02) pitch += dPitch * factor;
-    }
 
-    function resize() {
-      canvas.width = window.innerWidth * devicePixelRatio;
-      canvas.height = window.innerHeight * devicePixelRatio;
-      ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
-      if (locPanel.classList.contains("visible") && leafletMap) leafletMap.invalidateSize();
-    }
-    window.addEventListener("resize", resize);
-    resize();
+      const yawDiff = normalizeAngle(targetYaw - yaw);
+      yaw = mod360(yaw + yawDiff * 0.18);
+      pitch += (targetPitch - pitch) * 0.18;
 
-    function projectStar3D(star, camBasis) {
-      if (aboveSkyOnly && star.alt < 0) return null;
-      const pt = projectEnuUnit3D(star.enu, camBasis);
-      if (!pt) return null;
-      const radius = Math.max(1.3, 2.2 + Math.max(0, 2.2 - star.mag) * 1.15);
-      return { x: pt.x, y: pt.y, radius };
-    }
+      ctx.fillStyle = "#040712";
+      ctx.fillRect(0, 0, w, h);
 
-    function drawHorizonAndCardinals3D(camBasis) {
-      ctx.save();
-      ctx.strokeStyle = "rgba(130, 185, 255, 0.26)";
-      ctx.setLineDash([6, 6]);
-      ctx.beginPath();
-      let penDown = false;
-      for (let az = 0; az <= 360; az += 5) {
-        const pt = projectEnuUnit3D(azAltToEnuUnit(az, 0), camBasis);
-        if (pt) { if (!penDown) { ctx.moveTo(pt.x, pt.y); penDown = true; } else ctx.lineTo(pt.x, pt.y); }
-        else penDown = false;
+      const cam = getCameraBasis3D(yaw, pitch);
+
+      // Horizon line
+      const horPts = [];
+      for (let a = 0; a <= 360; a += 8) {
+        const p = projectEnuUnit3D(azAltToEnuUnit(a, 0), cam);
+        if (p) horPts.push(p);
       }
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (horPts.length > 1) {
+        ctx.strokeStyle = "rgba(130, 180, 255, 0.28)";
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(horPts[0].x, horPts[0].y);
+        for (let i = 1; i < horPts.length; i++) ctx.lineTo(horPts[i].x, horPts[i].y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
 
-      const cardinals = [
-        { label: "N", az: 0 }, { label: "NE", az: 45 }, { label: "E", az: 90 }, { label: "SE", az: 135 },
-        { label: "S", az: 180 }, { label: "SW", az: 225 }, { label: "W", az: 270 }, { label: "NW", az: 315 }
-      ];
-      ctx.font = "11px system-ui"; ctx.textAlign = "center";
-      for (const c of cardinals) {
-        const pt = projectEnuUnit3D(azAltToEnuUnit(c.az, 2.0), camBasis);
+      // Stars
+      for (const s of stars) {
+        const c = raDecToCelestialEnu(s.raHours, s.decDeg, observerLat, observerLon, utcMs);
+        if (aboveSkyOnly && c.alt < -2) continue;
+        const pt = projectEnuUnit3D(c.enu, cam);
         if (!pt) continue;
-        ctx.fillStyle = c.label.length === 1 ? "rgba(185, 218, 255, 0.78)" : "rgba(155, 190, 235, 0.48)";
-        ctx.fillText(c.label, pt.x, pt.y - 6);
-      }
-      ctx.restore();
-    }
+        s._screen = { x: pt.x, y: pt.y, az: c.az, alt: c.alt };
 
-    function drawFlightLayer3D(camBasis) {
-      if (!flightsEnabled || !renderedFlights.length) return;
-      const isEst = flightSourceMode !== "LIVE";
-      ctx.save();
-      ctx.font = "11px system-ui";
-      ctx.textAlign = "left";
+        const col = STAR_COLORS[s.colorIdx % STAR_COLORS.length];
+        const tw = 0.78 + 0.22 * Math.sin(nowMs * 0.002 * s.twinkleSpeed + s.twinklePhase);
+        const r = Math.max(1.8, (3.6 - s.mag * 0.65) * tw);
+
+        ctx.fillStyle = s.isWish
+          ? `rgba(255, 226, 122, ${0.95 * tw})`
+          : `rgba(${col.r}, ${col.g}, ${col.b}, ${0.9 * tw})`;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, s.isWish ? r * 1.45 : r, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (s.id === selectedStarId) {
+          ctx.strokeStyle = "#ffe27a";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, r + 7, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      // Flights in 3D sky
+      computeDeadReckonedFlights(nowMs);
+      let visibleFlightCount = 0;
+      let closestFlight = null;
 
       for (const f of renderedFlights) {
-        if (!f.aboveHorizon || !f.enu) { f._screen = null; continue; }
-        const pt = projectEnuUnit3D(f.enu, camBasis);
-        if (!pt) { f._screen = null; continue; }
-        f._screen = { x: pt.x, y: pt.y, radius: 12 };
+        if (!closestFlight || f.distKm < closestFlight.distKm) closestFlight = f;
+        if (!f.aboveHorizon || !f.enu) continue;
+        const pt = projectEnuUnit3D(f.enu, cam);
+        if (!pt) continue;
+        f._screen = { x: pt.x, y: pt.y };
+        visibleFlightCount++;
 
-        const isSel = f.id === selectedFlightId;
-        const isNear = f.distKm <= PROXIMITY_ALERT_KM;
-        ctx.fillStyle = isSel ? "#ffffff" : (isNear ? "#6ef2b0" : (isEst ? "#ffd27d" : "#7cc4ff"));
+        const isLive = f.source === "LIVE";
+        ctx.fillStyle = isLive ? "#6ef2b0" : "#ffd27d";
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, isSel ? 5.8 : (isNear ? 4.8 : 3.5), 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, f.id === selectedFlightId ? 6.5 : 4.5, 0, Math.PI * 2);
         ctx.fill();
 
-        if (isNear || isSel) {
-          ctx.fillStyle = isNear ? "rgba(156, 255, 206, 0.95)" : "rgba(255, 210, 125, 0.92)";
-          ctx.fillText(`✈️ ${f.callsign} (${Math.round(f.distKm)}km)`, pt.x + 7, pt.y + 4);
-        }
-      }
-      ctx.restore();
-    }
-
-    function drawTapPulse(now) {
-      if (!tapPulse) return;
-      const t = (now - tapPulse.startTime) / 320;
-      if (t >= 1) { tapPulse = null; return; }
-      ctx.save();
-      ctx.strokeStyle = tapPulse.hit ? `rgba(124, 196, 255, ${0.75 * (1 - t)})` : `rgba(170, 200, 240, ${0.35 * (1 - t)})`;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(tapPulse.x, tapPulse.y, 6 + t * 22, 0, Math.PI * 2); ctx.stroke();
-      ctx.restore();
-    }
-
-    function drawMessageFlight(now) {
-      if (!flightAnim) return;
-      const t = Math.min(1, (now - flightAnim.startTime) / flightAnim.duration);
-      if (t >= 1) { if (flightAnim.onComplete) flightAnim.onComplete(); flightAnim = null; return; }
-      const targetStar = stars.find((s) => s.id === flightAnim.starId);
-      const endPos = targetStar && targetStar._screen ? { x: targetStar._screen.x, y: targetStar._screen.y } : { x: window.innerWidth * 0.5, y: window.innerHeight * 0.35 };
-      const startX = window.innerWidth * 0.5, startY = window.innerHeight - 52;
-      const ease = 1 - Math.pow(1 - t, 2.4), arcLift = Math.sin(t * Math.PI) * 36;
-      const curX = startX + (endPos.x - startX) * ease, curY = startY + (endPos.y - startY) * ease - arcLift;
-      ctx.save();
-      ctx.fillStyle = "#fff8d6";
-      ctx.beginPath(); ctx.arc(curX, curY, 4.2, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-    }
-
-    let lastFrameTime = performance.now(), lastHudUpdate = 0, lastMapSync = 0;
-
-    function draw(now) {
-      const dtSec = Math.min(0.05, (now - lastFrameTime) / 1000);
-      const timeSec = now * 0.001;
-      lastFrameTime = now;
-
-      updateCameraGaze(dtSec);
-      computeDeadReckonedFlights(getActiveUtcMs());
-
-      if (now - lastHudUpdate > 200) { updateStatusBadge(); lastHudUpdate = now; }
-      if (locPanel.classList.contains("visible") && now - lastMapSync > 1800) {
-        syncLeafletFlights();
-        if (typeof L === "undefined") drawFallbackMap();
-        lastMapSync = now;
+        ctx.fillStyle = "#eef6ff";
+        ctx.font = "11px system-ui, sans-serif";
+        ctx.fillText(`${f.callsign} (${Math.round(f.distKm)}km)`, pt.x + 8, pt.y + 4);
       }
 
-      const camBasis = getCameraBasis3D(yaw, pitch);
-      const w = window.innerWidth, h = window.innerHeight;
-      const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, "#040712"); grad.addColorStop(1, "#0c1830");
-      ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
-
-      drawHorizonAndCardinals3D(camBasis);
-
-      for (const star of stars) {
-        const p = projectStar3D(star, camBasis);
-        if (!p) { star._screen = null; continue; }
-        star._screen = p;
-        const twinkle = 0.85 + 0.15 * Math.sin(timeSec * star.twinkleSpeed + star.twinklePhase);
-        const alpha = (star.alt < 0 ? 0.28 : Math.max(0.45, 1.05 - Math.max(0, star.mag - 1.8) * 0.22)) * twinkle;
-        const col = STAR_COLORS[star.colorIdx % STAR_COLORS.length];
-        ctx.beginPath(); ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-        ctx.fillStyle = star.isWish ? `rgba(255, 226, 122, ${alpha})` : `rgba(${col.r}, ${col.g}, ${col.b}, ${alpha})`;
-        ctx.fill();
-        if (star.id === selectedStarId) {
-          ctx.beginPath(); ctx.arc(p.x, p.y, p.radius + 10, 0, Math.PI * 2);
-          ctx.strokeStyle = "#7cc4ff"; ctx.stroke();
+      if (tapPulse) {
+        const age = (nowMs - tapPulse.t0) / 550;
+        if (age < 1) {
+          ctx.strokeStyle = `rgba(255, 226, 122, ${1 - age})`;
+          ctx.beginPath();
+          ctx.arc(tapPulse.x, tapPulse.y, 8 + age * 28, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          tapPulse = null;
         }
       }
 
-      drawFlightLayer3D(camBasis);
-      drawTapPulse(now);
-      drawMessageFlight(now);
-      requestAnimationFrame(draw);
+      const d = new Date(utcMs);
+      const utcStr = d.toISOString().slice(11, 19);
+      const nearStr = closestFlight ? `${closestFlight.callsign} (${Math.round(closestFlight.distKm)}km)` : "none";
+      const errNote = flightSourceMode !== "LIVE" && lastLiveError ? ` • ${lastLiveError}` : "";
+      statusBadge.textContent =
+        `UTC ${utcStr} • ${locLabel} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}° • ` +
+        `${flightSourceMode} (${visibleFlightCount}/${renderedFlights.length}) • ${nearStr} • ${BUILD_VERSION}${errNote}`;
+
+      requestAnimationFrame(drawFrame);
     }
 
-    latInput.value = observerLat.toFixed(6);
-    lonInput.value = observerLon.toFixed(6);
-    updateStarPositions();
-    fetchLiveFlights(true).then(updateStarPositions);
-    requestAnimationFrame(draw);
-
-    setInterval(() => {
-      updateStarPositions();
-      fetchLiveFlights(false);
-    }, 5000);
-
-    function clearSelection() {
-      selectedStarId = null; selectedFlightId = null;
-      infoCard.style.display = "none";
-      wishForm.classList.remove("visible");
-      selectedStarLabel.textContent = "තෝරපු තරුව: -";
-    }
-    closeInfoBtn.addEventListener("click", clearSelection);
-
-    skyFilterBtn.addEventListener("click", () => {
-      aboveSkyOnly = !aboveSkyOnly;
-      skyFilterBtn.classList.toggle("active", aboveSkyOnly);
-      skyFilterBtn.textContent = aboveSkyOnly ? "Above Sky" : "All Sky";
-    });
-
-    mapToggleBtn.addEventListener("click", () => {
-      locPanel.classList.toggle("visible");
-      mapToggleBtn.classList.toggle("active", locPanel.classList.contains("visible"));
-      if (locPanel.classList.contains("visible")) syncLeafletMap(false);
-    });
-
-    centerMapBtn.addEventListener("click", () => {
-      syncLeafletMap(true);
-    });
-
-    zoomMapBtn.addEventListener("click", () => {
-      mapSpanDeg = mapSpanDeg > 5 ? 3.0 : 5.0;
-      zoomMapBtn.textContent = mapSpanDeg > 5 ? "Zoom: Regional" : "Zoom: Local";
-      fetchLiveFlights(true).then(() => syncLeafletMap(true));
-    });
-
-    applyLocBtn.addEventListener("click", () => {
-      const lat = parseFloat(latInput.value), lon = parseFloat(lonInput.value);
-      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
-      setObserverLocation(lat, lon, `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`);
-      syncLeafletMap(true);
-    });
-
-    fallbackMapCanvas.addEventListener("pointerdown", (e) => {
-      e.stopPropagation();
-      const rect = fallbackMapCanvas.getBoundingClientRect();
-      const px = e.clientX - rect.left, py = e.clientY - rect.top;
-      const w = rect.width || 340, h = rect.height || 205;
-      const latMin = observerLat - mapSpanDeg * 0.5, latMax = observerLat + mapSpanDeg * 0.5;
-      const lonMin = observerLon - mapSpanDeg * 0.65, lonMax = observerLon + mapSpanDeg * 0.65;
-      setObserverLocation(latMax - (py / h) * (latMax - latMin), lonMin + (px / w) * (lonMax - lonMin), "Map Origin");
-    });
-
-    flightBtn.addEventListener("click", () => {
-      flightsEnabled = !flightsEnabled;
-      if (!flightsEnabled) {
-        selectedFlightId = null;
-        flightSourceMode = "OFF";
-        renderedFlights = [];
-      } else {
-        flightSourceMode = cachedFlightStates.length ? "EST-DR" : "INIT";
-      }
-      updateFlightButtonLabel();
-      fetchLiveFlights(true).then(updateStarPositions);
-      updateStatusBadge();
-      syncLeafletFlights();
-    });
-
-    resetWishesBtn.addEventListener("click", () => {
-      localStorage.removeItem(WISH_STORAGE_KEY);
-      applyWishesMap(DEFAULT_WISHES); saveWishesToStorage();
-    });
-
-    timeModeBtn.addEventListener("click", () => {
-      useChristmasTarget = !useChristmasTarget;
-      timeModeBtn.classList.toggle("active", useChristmasTarget);
-      timeModeBtn.textContent = useChristmasTarget ? "Dec 25, 2026 12:00 CET" : "Now (Live UTC)";
-      updateStarPositions();
-    });
-
-    gpsBtn.addEventListener("click", () => {
-      if (!navigator.geolocation) return;
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setObserverLocation(pos.coords.latitude, pos.coords.longitude, "GPS", pos.coords.altitude || 420);
-          syncLeafletMap(true);
-        },
-        () => {},
-        { enableHighAccuracy: false, timeout: 6000 }
-      );
-    });
-
+    // Interactions
     canvas.addEventListener("pointerdown", (e) => {
       dragging = true; movedDuringDrag = false;
       startX = lastX = e.clientX; startY = lastY = e.clientY;
     });
-
     window.addEventListener("pointermove", (e) => {
       if (!dragging) return;
       const dx = e.clientX - lastX, dy = e.clientY - lastY;
-      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 9) movedDuringDrag = true;
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 6) movedDuringDrag = true;
       lastX = e.clientX; lastY = e.clientY;
-      targetYaw = mod360(targetYaw - dx * 0.24);
-      targetPitch = Math.max(-15, Math.min(85, targetPitch + dy * 0.24));
+      sensorEnabled = false;
+      sensorBtn.classList.remove("active");
+      targetYaw = mod360(targetYaw - dx * 0.25);
+      targetPitch = Math.max(-20, Math.min(89, targetPitch + dy * 0.22));
     });
-
-    function showStarCard(star) {
-      selectedFlightId = null; selectedStarId = star.id;
-      selectedStarLabel.textContent = `තෝරපු තරුව: ${star.name} (${star.id})`;
-      wishForm.classList.add("visible"); infoCard.style.display = "block";
-      infoCardBody.innerHTML = `<strong>${star.name}</strong><br/>Az / Alt: ${star.az.toFixed(1)}° / ${star.alt.toFixed(1)}°`;
-    }
-
-    function showFlightCard(f) {
-      selectedStarId = null; wishForm.classList.remove("visible");
-      selectedFlightId = f.id; infoCard.style.display = "block";
-      const kts = Math.round((f.speedMs || 0) * 1.94384);
-      const isLive = flightSourceMode === "LIVE";
-      infoCardBody.innerHTML = `
-        <strong>✈️ ${f.callsign}</strong> (${flightSourceMode})<br/>
-        Pos: <code>${f.estLat.toFixed(4)}°, ${f.estLon.toFixed(4)}°</code><br/>
-        Alt: ${Math.round(f.altM || 0).toLocaleString()} m • Speed: <strong>${kts} kt</strong> • Hdg: ${Math.round(f.headingDeg || 0)}°<br/>
-        Est. Offset: +${f.estAgeSec}s • Dist: ${f.distKm.toFixed(1)} km • Az: ${Math.round(f.az)}°
-        ${!isLive ? `<br/><small style="color:#ffd27d">Estimated/fallback${lastLiveError ? ` (${lastLiveError})` : ""}</small>` : ""}
-      `;
-    }
-
     window.addEventListener("pointerup", (e) => {
       if (!dragging) return;
       dragging = false;
-      if (!movedDuringDrag && e.target === canvas) {
-        let bestF = null, bestFD = TAP_HIT_RADIUS;
-        if (flightsEnabled) {
-          for (const f of renderedFlights) {
-            if (!f._screen) continue;
-            const d = Math.hypot(f._screen.x - e.clientX, f._screen.y - e.clientY);
-            if (d <= bestFD) { bestFD = d; bestF = f; }
-          }
-        }
-        if (bestF) { tapPulse = { x: e.clientX, y: e.clientY, startTime: performance.now(), hit: true }; showFlightCard(bestF); return; }
+      if (movedDuringDrag) return;
+      tapPulse = { x: e.clientX, y: e.clientY, t0: performance.now() };
 
-        let bestS = null, bestSD = TAP_HIT_RADIUS;
-        for (const s of stars) {
-          if (!s._screen) continue;
-          const d = Math.hypot(s._screen.x - e.clientX, s._screen.y - e.clientY);
-          if (d <= bestSD) { bestSD = d; bestS = s; }
-        }
-        tapPulse = { x: e.clientX, y: e.clientY, startTime: performance.now(), hit: Boolean(bestS) };
-        if (bestS) showStarCard(bestS); else clearSelection();
+      let bestFlight = null, bestFlightDist = TAP_HIT_RADIUS;
+      for (const f of renderedFlights) {
+        if (!f._screen) continue;
+        const d = Math.hypot(f._screen.x - e.clientX, f._screen.y - e.clientY);
+        if (d < bestFlightDist) { bestFlightDist = d; bestFlight = f; }
       }
+      if (bestFlight) { showFlightCard(bestFlight); return; }
+
+      let bestStar = null, bestStarDist = TAP_HIT_RADIUS;
+      for (const s of stars) {
+        if (!s._screen) continue;
+        const d = Math.hypot(s._screen.x - e.clientX, s._screen.y - e.clientY);
+        if (d < bestStarDist) { bestStarDist = d; bestStar = s; }
+      }
+      if (bestStar) showStarCard(bestStar, bestStar._screen.az, bestStar._screen.alt);
     });
 
     wishForm.addEventListener("submit", (e) => {
       e.preventDefault();
       if (!selectedStarId) return;
-      const target = stars.find((s) => s.id === selectedStarId);
-      const sender = document.getElementById("senderInput").value.trim();
-      const wish = document.getElementById("wishInput").value.trim();
-      if (!target || !sender || !wish) return;
-      targetYaw = target.az; targetPitch = Math.max(5, Math.min(80, target.alt));
-      flightAnim = {
-        starId: target.id, startTime: performance.now(), duration: 650,
-        onComplete: () => { target.isWish = true; target.sender = sender; target.wish = wish; saveWishesToStorage(); showStarCard(target); }
-      };
-      e.target.reset();
+      const star = stars.find((s) => s.id === selectedStarId);
+      if (!star) return;
+      star.isWish = true;
+      star.sender = document.getElementById("senderInput").value.trim();
+      star.wish = document.getElementById("wishInput").value.trim();
+      saveWishesToStorage();
+      document.getElementById("wishInput").value = "";
+      showStarCard(star, star._screen?.az || 0, star._screen?.alt || 0);
     });
 
-    let gotSensorSample = false;
-    function handleOrientation(ev, isAbsolute) {
-      if (isAbsolute) usingAbsoluteSensor = true; else if (usingAbsoluteSensor) return;
-      if (typeof ev.alpha === "number") {
-        gotSensorSample = true;
-        compassYaw = mod360(360 - ev.alpha);
-        if (typeof ev.beta === "number") compassPitch = Math.max(-15, Math.min(85, ev.beta - 90));
-      }
-    }
-    const onAbsOrientation = (ev) => handleOrientation(ev, true);
-    const onRelOrientation = (ev) => handleOrientation(ev, false);
+    closeInfoBtn.addEventListener("click", () => { infoCard.style.display = "none"; });
+    timeModeBtn.addEventListener("click", () => {
+      useChristmasTarget = !useChristmasTarget;
+      timeModeBtn.textContent = useChristmasTarget ? "Dec 25 Target" : "Now (Live UTC)";
+    });
+    gpsBtn.addEventListener("click", () => {
+      if (!navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition((pos) => {
+        setObserverLocation(pos.coords.latitude, pos.coords.longitude, "GPS", true);
+      });
+    });
+    mapToggleBtn.addEventListener("click", () => {
+      const vis = locPanel.classList.toggle("visible");
+      mapToggleBtn.classList.toggle("active", vis);
+      if (vis) syncLeafletMap(true);
+    });
+    skyFilterBtn.addEventListener("click", () => {
+      aboveSkyOnly = !aboveSkyOnly;
+      skyFilterBtn.classList.toggle("active", aboveSkyOnly);
+    });
+    flightBtn.addEventListener("click", () => {
+      flightsEnabled = !flightsEnabled;
+      fetchLiveFlights(true).then(() => {
+        computeDeadReckonedFlights(getActiveUtcMs());
+        syncLeafletFlights();
+      });
+    });
+    applyLocBtn.addEventListener("click", () => {
+      const la = parseFloat(latInput.value), lo = parseFloat(lonInput.value);
+      if (!Number.isNaN(la) && !Number.isNaN(lo)) setObserverLocation(la, lo, null, true);
+    });
+    centerMapBtn.addEventListener("click", () => syncLeafletMap(true));
+    zoomMapBtn.addEventListener("click", () => {
+      mapSpanDeg = mapSpanDeg > 3 ? 2.2 : 4.5;
+      zoomMapBtn.textContent = mapSpanDeg > 3 ? "Zoom: Regional" : "Zoom: Close";
+      if (leafletMap) leafletMap.setZoom(mapSpanDeg > 3 ? 8 : 9);
+      fetchLiveFlights(true);
+    });
+    resetWishesBtn.addEventListener("click", () => {
+      applyWishesMap(DEFAULT_WISHES);
+      saveWishesToStorage();
+    });
 
     sensorBtn.addEventListener("click", async () => {
-      gotSensorSample = false; compassYaw = null; compassPitch = null; usingAbsoluteSensor = false; sensorEnabled = true;
-      window.removeEventListener("deviceorientationabsolute", onAbsOrientation, true);
-      window.removeEventListener("deviceorientation", onRelOrientation, true);
       try {
         if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
-          const res = await DeviceOrientationEvent.requestPermission();
-          if (res !== "granted") { sensorEnabled = false; return; }
+          const perm = await DeviceOrientationEvent.requestPermission();
+          if (perm !== "granted") return;
         }
-        window.addEventListener("deviceorientationabsolute", onAbsOrientation, true);
-        window.addEventListener("deviceorientation", onRelOrientation, true);
-        sensorBtn.textContent = "Compass Active"; sensorBtn.classList.add("active");
-      } catch { sensorEnabled = false; }
+      } catch {}
+      sensorEnabled = !sensorEnabled;
+      sensorBtn.classList.toggle("active", sensorEnabled);
+      sensorBtn.textContent = sensorEnabled ? "Compass Active" : "Compass / Gyro On";
     });
+
+    window.addEventListener("deviceorientation", (ev) => {
+      if (!sensorEnabled) return;
+      const heading = typeof ev.webkitCompassHeading === "number"
+        ? ev.webkitCompassHeading
+        : (typeof ev.alpha === "number" ? mod360(360 - ev.alpha) : null);
+      if (heading !== null) compassYaw = heading;
+      if (typeof ev.beta === "number") compassPitch = Math.max(-20, Math.min(89, 90 - Math.abs(ev.beta)));
+    }, true);
+
+    window.addEventListener("resize", resizeCanvas);
+    resizeCanvas();
+    latInput.value = observerLat.toFixed(6);
+    lonInput.value = observerLon.toFixed(6);
+    updateFlightButtonLabel();
+    fetchLiveFlights(true).then(() => {
+      computeDeadReckonedFlights(getActiveUtcMs());
+      syncLeafletFlights();
+    });
+    setInterval(() => {
+      fetchLiveFlights(false).then(() => {
+        computeDeadReckonedFlights(getActiveUtcMs());
+        syncLeafletFlights();
+      });
+    }, LIVE_POLL_MS);
+    requestAnimationFrame(drawFrame);
   </script>
 </body>
 </html>
