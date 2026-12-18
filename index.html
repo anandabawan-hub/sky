@@ -68,7 +68,7 @@
       padding: 8px;
       border-radius: 12px;
       pointer-events: auto;
-      width: min(380px, 100%);
+      width: min(390px, 100%);
     }
     .loc-panel.visible { display: flex; }
     .loc-controls {
@@ -78,7 +78,7 @@
       align-items: center;
     }
     .loc-controls input {
-      width: 106px;
+      width: 104px;
       background: rgba(255, 255, 255, 0.08);
       border: 1px solid rgba(255, 255, 255, 0.18);
       color: #fff;
@@ -88,7 +88,7 @@
     }
     #leafletMapBox {
       width: 100%;
-      height: 200px;
+      height: 205px;
       border-radius: 8px;
       overflow: hidden;
       border: 1px solid rgba(130, 185, 255, 0.28);
@@ -209,6 +209,7 @@
         <input id="latInput" type="number" step="0.000001" placeholder="Lat" />
         <input id="lonInput" type="number" step="0.000001" placeholder="Lon" />
         <button id="applyLocBtn" type="button">Set</button>
+        <button id="centerMapBtn" type="button">🎯 Center</button>
         <button id="zoomMapBtn" type="button">Zoom: Regional</button>
       </div>
       <div id="leafletMapBox">
@@ -269,6 +270,7 @@
     const latInput = document.getElementById("latInput");
     const lonInput = document.getElementById("lonInput");
     const applyLocBtn = document.getElementById("applyLocBtn");
+    const centerMapBtn = document.getElementById("centerMapBtn");
     const zoomMapBtn = document.getElementById("zoomMapBtn");
     const mapCoordsReadout = document.getElementById("mapCoordsReadout");
     const sensorBtn = document.getElementById("sensorBtn");
@@ -287,6 +289,7 @@
     let leafletMarker = null;
     let leafletAirportMarkers = [];
     let leafletFlightLayer = null;
+    let mapInitializedOnce = false;
     let mapSpanDeg = 6.5;
 
     let yaw = 85;
@@ -310,10 +313,10 @@
     let flightAnim = null;
 
     let flightsEnabled = true;
-    let flightSourceMode = "INIT"; // LIVE | EST-DR | EST-SCHED | OFF
+    let flightSourceMode = "INIT";
     let lastLiveFetchMs = 0;
     let lastLiveError = "";
-    let cachedFlightStates = []; // base states with anchor timestamp
+    let cachedFlightStates = [];
     let renderedFlights = [];
 
     const AIRPORTS = [
@@ -328,7 +331,6 @@
       { code: "LHR", name: "London Heathrow", lat: 51.4700, lon: -0.4543, elevM: 25 }
     ];
 
-    // Real-world long-haul schedule templates for fallback dead-reckoning when API is unreachable
     const SCHEDULE_ROUTES = [
       { flight: "UL505", from: "CMB", to: "LHR", speedMs: 245, altM: 10900, phase: 0.18 },
       { flight: "UL402", from: "CMB", to: "SIN", speedMs: 238, altM: 10600, phase: 0.52 },
@@ -726,7 +728,7 @@
           fillColor: isEst ? "#ffd27d" : "#6ef2b0",
           fillOpacity: 0.85,
           weight: 1.5
-        }).bindTooltip(`${f.callsign} • ${Math.round(f.speedMs * 1.94384)} kt (${flightSourceMode})`);
+        }).bindTooltip(`${f.callsign} • ${Math.round((f.speedMs || 0) * 1.94384)} kt (${flightSourceMode})`);
         marker.on("click", (ev) => {
           L.DomEvent.stopPropagation(ev);
           showFlightCard(f);
@@ -735,7 +737,7 @@
       }
     }
 
-    function syncLeafletMap() {
+    function syncLeafletMap(forceCenter = false) {
       if (typeof L === "undefined") {
         fallbackMapCanvas.style.display = "block";
         drawFallbackMap();
@@ -759,6 +761,7 @@
           apM.on("click", (ev) => {
             L.DomEvent.stopPropagation(ev);
             setObserverLocation(ap.lat, ap.lon, `${ap.code} (${ap.lat.toFixed(4)}°, ${ap.lon.toFixed(4)}°)`, ap.elevM + 10);
+            syncLeafletMap(true);
           });
           leafletAirportMarkers.push(apM);
         }
@@ -766,9 +769,12 @@
         leafletMap.on("click", (ev) => {
           setObserverLocation(ev.latlng.lat, ev.latlng.lng, `${ev.latlng.lat.toFixed(4)}°, ${ev.latlng.lng.toFixed(4)}°`, 420);
         });
-      } else {
-        const zoomLevel = mapSpanDeg > 8 ? 6 : 8;
-        leafletMap.setView([observerLat, observerLon], zoomLevel, { animate: false });
+
+        mapInitializedOnce = true;
+      } else if (forceCenter || !mapInitializedOnce) {
+        const zoomLevel = Math.max(leafletMap.getZoom(), mapSpanDeg > 8 ? 6 : 8);
+        leafletMap.setView([observerLat, observerLon], zoomLevel, { animate: true });
+        mapInitializedOnce = true;
       }
 
       if (leafletMarker) leafletMarker.setLatLng([observerLat, observerLon]);
@@ -779,7 +785,7 @@
     function drawFallbackMap() {
       const dpr = window.devicePixelRatio || 1;
       const rect = fallbackMapCanvas.getBoundingClientRect();
-      const w = Math.max(240, rect.width || 340), h = Math.max(150, rect.height || 200);
+      const w = Math.max(240, rect.width || 340), h = Math.max(150, rect.height || 205);
       fallbackMapCanvas.width = Math.round(w * dpr);
       fallbackMapCanvas.height = Math.round(h * dpr);
       fallbackMapCtx.save();
@@ -825,7 +831,7 @@
       }
       computeDeadReckonedFlights(utcMs);
       updateStatusBadge();
-      if (locPanel.classList.contains("visible")) syncLeafletMap();
+      if (locPanel.classList.contains("visible")) syncLeafletMap(false);
     }
 
     function setObserverLocation(lat, lon, label, altM = 420) {
@@ -1026,26 +1032,31 @@
     mapToggleBtn.addEventListener("click", () => {
       locPanel.classList.toggle("visible");
       mapToggleBtn.classList.toggle("active", locPanel.classList.contains("visible"));
-      if (locPanel.classList.contains("visible")) syncLeafletMap();
+      if (locPanel.classList.contains("visible")) syncLeafletMap(false);
+    });
+
+    centerMapBtn.addEventListener("click", () => {
+      syncLeafletMap(true);
     });
 
     zoomMapBtn.addEventListener("click", () => {
       mapSpanDeg = mapSpanDeg > 8 ? 3.5 : 11.0;
       zoomMapBtn.textContent = mapSpanDeg > 8 ? "Zoom: Regional" : "Zoom: Local";
-      fetchLiveFlights(true).then(syncLeafletMap);
+      fetchLiveFlights(true).then(() => syncLeafletMap(true));
     });
 
     applyLocBtn.addEventListener("click", () => {
       const lat = parseFloat(latInput.value), lon = parseFloat(lonInput.value);
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
       setObserverLocation(lat, lon, `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`);
+      syncLeafletMap(true);
     });
 
     fallbackMapCanvas.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
       const rect = fallbackMapCanvas.getBoundingClientRect();
       const px = e.clientX - rect.left, py = e.clientY - rect.top;
-      const w = rect.width || 340, h = rect.height || 200;
+      const w = rect.width || 340, h = rect.height || 205;
       const latMin = observerLat - mapSpanDeg * 0.5, latMax = observerLat + mapSpanDeg * 0.5;
       const lonMin = observerLon - mapSpanDeg * 0.65, lonMax = observerLon + mapSpanDeg * 0.65;
       setObserverLocation(latMax - (py / h) * (latMax - latMin), lonMin + (px / w) * (lonMax - lonMin), "Map Origin");
@@ -1075,7 +1086,10 @@
     gpsBtn.addEventListener("click", () => {
       if (!navigator.geolocation) return;
       navigator.geolocation.getCurrentPosition(
-        (pos) => setObserverLocation(pos.coords.latitude, pos.coords.longitude, "GPS", pos.coords.altitude || 420),
+        (pos) => {
+          setObserverLocation(pos.coords.latitude, pos.coords.longitude, "GPS", pos.coords.altitude || 420);
+          syncLeafletMap(true);
+        },
         () => {},
         { enableHighAccuracy: false, timeout: 6000 }
       );
