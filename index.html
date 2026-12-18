@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Christmas Sky View — v26 (Proximity + Live/Est Flights)</title>
+  <title>Christmas Sky View — v28 (Live/Est Flights + v21 Sensor Fix)</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -193,7 +193,7 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading 3D sky... • v26</div>
+    <div class="badge" id="statusBadge">Loading 3D sky... • v28</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button">Now (Live UTC)</button>
       <button id="gpsBtn" type="button">GPS</button>
@@ -201,6 +201,7 @@
       <button id="skyFilterBtn" type="button" class="active">Above Sky</button>
       <button id="flightBtn" type="button" class="flight-active">🛰️ Flights: ON</button>
       <button id="sensorBtn" type="button">Compass / Gyro On</button>
+      <button id="flipPitchBtn" type="button">Flip Pitch: OFF</button>
       <button id="resetWishesBtn" type="button">Reset Wishes</button>
     </div>
 
@@ -241,16 +242,15 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const BUILD_VERSION = "v26";
+    const BUILD_VERSION = "v28";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
-    const FLIGHT_CACHE_KEY = "sky_v26_flight_cache_v1";
+    const FLIGHT_CACHE_KEY = "sky_v28_flight_cache_v1";
     const TAP_HIT_RADIUS = 44;
     const EARTH_RADIUS_M = 6371000;
     const CAMERA_FOV_DEG = 62;
     const LIVE_POLL_MS = 25000;
     const MAX_RENDER_FLIGHTS = 90;
     const PROXIMITY_ALERT_KM = 250;
-    const SKY_MAX_FLIGHT_KM = 110;
 
     // Cloudflare Worker proxy (ADSB.lol -> OpenSky states format)
     const FLIGHT_PROXY_URL = "https://skygo.anandabawan.workers.dev";
@@ -279,6 +279,7 @@
     const zoomMapBtn = document.getElementById("zoomMapBtn");
     const mapCoordsReadout = document.getElementById("mapCoordsReadout");
     const sensorBtn = document.getElementById("sensorBtn");
+    const flipPitchBtn = document.getElementById("flipPitchBtn");
     const resetWishesBtn = document.getElementById("resetWishesBtn");
 
     const CHRISTMAS_TARGET_UTC_MS = Date.UTC(2026, 11, 25, 11, 0, 0);
@@ -301,6 +302,9 @@
     let targetPitch = 45;
 
     let sensorEnabled = false;
+    let flipPitch = false;
+    let usingAbsoluteSensor = false;
+    let gotSensorSample = false;
     let compassYaw = null;
     let compassPitch = null;
 
@@ -874,18 +878,40 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
+    function updateCameraGaze(dtSec) {
+      if (sensorEnabled && !dragging && compassYaw !== null) {
+        targetYaw = compassYaw;
+        if (compassPitch !== null) {
+          targetPitch = Math.max(-15, Math.min(85, compassPitch));
+        }
+        const factor = 1 - Math.exp(-24 * dtSec);
+        const deltaYaw = normalizeAngle(targetYaw - yaw);
+        yaw = mod360(yaw + deltaYaw * factor);
+        pitch += (targetPitch - pitch) * factor;
+        return;
+      }
+
+      const factor = 1 - Math.exp(-14 * dtSec);
+      const deltaYaw = normalizeAngle(targetYaw - yaw);
+      if (Math.abs(deltaYaw) > 0.02) {
+        yaw = mod360(yaw + deltaYaw * factor);
+      }
+      const deltaPitch = targetPitch - pitch;
+      if (Math.abs(deltaPitch) > 0.02) {
+        pitch += deltaPitch * factor;
+      }
+    }
+
+    let lastFrameTime = performance.now();
+
     function drawFrame(nowMs) {
+      const dtSec = Math.min(0.05, (nowMs - lastFrameTime) / 1000);
+      lastFrameTime = nowMs;
+
       const w = window.innerWidth, h = window.innerHeight;
       const utcMs = getActiveUtcMs();
 
-      if (sensorEnabled && compassYaw !== null) {
-        targetYaw = compassYaw;
-        if (compassPitch !== null) targetPitch = compassPitch;
-      }
-
-      const yawDiff = normalizeAngle(targetYaw - yaw);
-      yaw = mod360(yaw + yawDiff * 0.18);
-      pitch += (targetPitch - pitch) * 0.18;
+      updateCameraGaze(dtSec);
 
       ctx.fillStyle = "#040712";
       ctx.fillRect(0, 0, w, h);
@@ -945,14 +971,14 @@
         }
       }
 
-      // Flights in 3D sky (filtered to visible proximity)
+      // Flights in 3D sky
       computeDeadReckonedFlights(nowMs);
       let visibleFlightCount = 0;
       let closestFlight = null;
 
       for (const f of renderedFlights) {
         if (!closestFlight || f.distKm < closestFlight.distKm) closestFlight = f;
-        if (!f.aboveHorizon || !f.enu || f.distKm > SKY_MAX_FLIGHT_KM) continue;
+        if (!f.aboveHorizon || !f.enu) continue;
         const pt = projectEnuUnit3D(f.enu, cam);
         if (!pt) continue;
         f._screen = { x: pt.x, y: pt.y };
@@ -987,7 +1013,7 @@
       const errNote = flightSourceMode !== "LIVE" && lastLiveError ? ` • ${lastLiveError}` : "";
       statusBadge.textContent =
         `UTC ${utcStr} • ${locLabel} • Yaw ${Math.round(yaw)}° Pitch ${Math.round(pitch)}° • ` +
-        `${flightSourceMode} (${visibleFlightCount}/${renderedFlights.length} ≤${SKY_MAX_FLIGHT_KM}km) • ${nearStr} • ${BUILD_VERSION}${errNote}`;
+        `${flightSourceMode} (${visibleFlightCount}/${renderedFlights.length}) • ${nearStr} • ${BUILD_VERSION}${errNote}`;
 
       requestAnimationFrame(drawFrame);
     }
@@ -1002,11 +1028,8 @@
       const dx = e.clientX - lastX, dy = e.clientY - lastY;
       if (Math.hypot(e.clientX - startX, e.clientY - startY) > 6) movedDuringDrag = true;
       lastX = e.clientX; lastY = e.clientY;
-      sensorEnabled = false;
-      sensorBtn.classList.remove("active");
-      sensorBtn.textContent = "Compass / Gyro On";
       targetYaw = mod360(targetYaw - dx * 0.25);
-      targetPitch = Math.max(-20, Math.min(89, targetPitch + dy * 0.22));
+      targetPitch = Math.max(-15, Math.min(85, targetPitch + dy * 0.22));
     });
     window.addEventListener("pointerup", (e) => {
       if (!dragging) return;
@@ -1087,31 +1110,78 @@
       saveWishesToStorage();
     });
 
-    sensorBtn.addEventListener("click", async () => {
-      try {
-        if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
-          const perm = await DeviceOrientationEvent.requestPermission();
-          if (perm !== "granted") return;
-        }
-      } catch {}
-      sensorEnabled = !sensorEnabled;
-      sensorBtn.classList.toggle("active", sensorEnabled);
-      sensorBtn.textContent = sensorEnabled ? "Compass Active" : "Compass / Gyro On";
+    flipPitchBtn.addEventListener("click", () => {
+      flipPitch = !flipPitch;
+      flipPitchBtn.classList.toggle("active", flipPitch);
+      flipPitchBtn.textContent = flipPitch ? "Flip Pitch: ON" : "Flip Pitch: OFF";
     });
 
-    window.addEventListener("deviceorientation", (ev) => {
-      if (!sensorEnabled) return;
-      const heading = typeof ev.webkitCompassHeading === "number"
-        ? ev.webkitCompassHeading
-        : (typeof ev.alpha === "number" ? mod360(360 - ev.alpha) : null);
-      if (heading !== null) compassYaw = heading;
-
-      if (typeof ev.beta === "number") {
-        // Portrait upright (~90°) -> pitch ~0°; tilted back toward sky (~45°..0°) -> pitch ~45°..89°
-        const rawPitch = 90 - ev.beta;
-        compassPitch = Math.max(-20, Math.min(89, rawPitch));
+    // v21-derived orientation handler (absolute preferred over relative)
+    function handleOrientation(ev, isAbsolute) {
+      if (isAbsolute) {
+        usingAbsoluteSensor = true;
+      } else if (usingAbsoluteSensor) {
+        return;
       }
-    }, true);
+
+      if (typeof ev.alpha === "number") {
+        gotSensorSample = true;
+        compassYaw = typeof ev.webkitCompassHeading === "number"
+          ? ev.webkitCompassHeading
+          : mod360(360 - ev.alpha);
+        if (typeof ev.beta === "number") {
+          let p = ev.beta - 90;
+          if (flipPitch) p = -p;
+          compassPitch = Math.max(-15, Math.min(85, p));
+        }
+      }
+    }
+
+    const onAbsOrientation = (ev) => handleOrientation(ev, true);
+    const onRelOrientation = (ev) => handleOrientation(ev, false);
+
+    sensorBtn.addEventListener("click", async () => {
+      if (sensorEnabled) {
+        sensorEnabled = false;
+        window.removeEventListener("deviceorientationabsolute", onAbsOrientation, true);
+        window.removeEventListener("deviceorientation", onRelOrientation, true);
+        sensorBtn.classList.remove("active");
+        sensorBtn.textContent = "Compass / Gyro On";
+        return;
+      }
+
+      gotSensorSample = false;
+      compassYaw = null;
+      compassPitch = null;
+      usingAbsoluteSensor = false;
+      sensorEnabled = true;
+
+      window.removeEventListener("deviceorientationabsolute", onAbsOrientation, true);
+      window.removeEventListener("deviceorientation", onRelOrientation, true);
+
+      try {
+        if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+          const res = await DeviceOrientationEvent.requestPermission();
+          if (res !== "granted") {
+            sensorEnabled = false;
+            statusBadge.textContent = `Permission denied • ${BUILD_VERSION}`;
+            return;
+          }
+        }
+        window.addEventListener("deviceorientationabsolute", onAbsOrientation, true);
+        window.addEventListener("deviceorientation", onRelOrientation, true);
+        sensorBtn.textContent = "Compass Active";
+        sensorBtn.classList.add("active");
+        setTimeout(() => {
+          if (!gotSensorSample) {
+            statusBadge.textContent = `No sensor stream • Drag mode active • ${BUILD_VERSION}`;
+          }
+        }, 1500);
+      } catch {
+        sensorEnabled = false;
+        statusBadge.textContent = `Drag mode active (Sensor unavailable) • ${BUILD_VERSION}`;
+      }
+    });
 
     window.addEventListener("resize", resizeCanvas);
     resizeCanvas();
