@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Christmas Sky View — v21</title>
+  <title>Christmas Sky View — v23</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -199,7 +199,7 @@
   <canvas id="skyCanvas"></canvas>
 
   <div class="hud-top">
-    <div class="badge" id="statusBadge">Loading 3D sky... • v21</div>
+    <div class="badge" id="statusBadge">Loading 3D sky... • v23</div>
     <div class="hud-group">
       <button id="timeModeBtn" type="button" class="active">Dec 25, 2026 12:00 CET</button>
       <button id="gpsBtn" type="button">GPS</button>
@@ -246,7 +246,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const BUILD_VERSION = "v21";
+    const BUILD_VERSION = "v23";
     const WISH_STORAGE_KEY = "christmas_sky_wishes_v1";
     const TAP_HIT_RADIUS = 44;
     const EARTH_RADIUS_M = 6371000;
@@ -619,7 +619,7 @@
       return cor.baseAltM;
     }
 
-    // Keeps only the Sky Descent Path (OVH-2); removes the direct overhead track (OVH-1)
+    // Keeps only the Sky Descent Path (APP-1); removes the direct overhead track (OVH-1)
     function rebuildCorridors(utcMs) {
       const anchorLat = observerLat;
       const anchorLon = observerLon;
